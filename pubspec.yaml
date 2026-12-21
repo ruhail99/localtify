@@ -1,5 +1,5 @@
 name: localtify
-description: "A new Flutter project."
+description: "Local-first Android MP3 player with yt-dlp downloader, ad-blocking browser, synced lyrics, and ID3 tag editor."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
