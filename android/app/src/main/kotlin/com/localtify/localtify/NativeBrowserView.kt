@@ -61,21 +61,46 @@ class NativeBrowserView(
     }
 
     private val density: Float = context.resources.displayMetrics.density
-    private val toggleThresholdPx: Int = (24f * density).roundToInt().coerceAtLeast(24)
+    private val hideThresholdPx: Int = (48f * density).roundToInt().coerceAtLeast(48)
     private val topSnapThresholdPx: Int = (12f * density).roundToInt().coerceAtLeast(12)
-    private val hideMinScrollPx: Int = (64f * density).roundToInt().coerceAtLeast(64)
+    private val hideMinScrollPx: Int = (72f * density).roundToInt().coerceAtLeast(72)
+    private val minScrollableToHidePx: Int = (260f * density).roundToInt().coerceAtLeast(260)
     private val scrollToTopThresholdPx: Int = (220f * density).roundToInt().coerceAtLeast(220)
-    private val toggleCooldownMs: Long = 280L
+    private val toggleCooldownMs: Long = 350L
+    private val resizeIgnoreWindowMs: Long = 350L
 
     private var scrollAccum: Int = 0
     private var lastChromeHidden: Boolean = false
     private var lastShowScrollToTop: Boolean = false
     private var lastChromeToggleAtMs: Long = 0L
+    private var lastResizeAtMs: Long = 0L
+
+    private val topSettlementCheck = Runnable {
+        if (!disposed && lastChromeHidden && webView.scrollY <= topSnapThresholdPx) {
+            lastChromeHidden = false
+            lastShowScrollToTop = false
+            scrollAccum = 0
+            lastChromeToggleAtMs = android.os.SystemClock.uptimeMillis()
+            emitChromeState(hidden = false, showScrollToTop = false)
+        }
+    }
 
     private val webView: WebView = object : WebView(context) {
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (oldh != 0 && h != oldh) {
+                lastResizeAtMs = android.os.SystemClock.uptimeMillis()
+                scrollAccum = 0
+                mainHandler.removeCallbacks(topSettlementCheck)
+                mainHandler.postDelayed(topSettlementCheck, resizeIgnoreWindowMs + 20L)
+            }
+        }
+
         override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
             super.onScrollChanged(l, t, oldl, oldt)
-            handleScrollChanged(t, oldt)
+            val scrollablePx =
+                (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(0)
+            handleScrollChanged(t, oldt, scrollablePx)
         }
     }.apply {
         val bg = (args?.get("backgroundColor") as? Number)?.toInt() ?: Color.parseColor("#121212")
@@ -280,6 +305,14 @@ class NativeBrowserView(
                 result.success(true)
             }
 
+            "setChromeHidden" -> {
+                val hidden = call.argument<Boolean>("hidden") ?: false
+                lastChromeHidden = hidden
+                scrollAccum = 0
+                lastChromeToggleAtMs = android.os.SystemClock.uptimeMillis()
+                result.success(true)
+            }
+
             else -> result.notImplemented()
         }
     }
@@ -327,32 +360,32 @@ class NativeBrowserView(
         }
     }
 
-    private fun handleScrollChanged(scrollY: Int, oldScrollY: Int) {
+    private fun handleScrollChanged(scrollY: Int, oldScrollY: Int, scrollablePx: Int) {
         if (disposed) return
         val dy = scrollY - oldScrollY
         val showTop = scrollY > scrollToTopThresholdPx
+        val now = android.os.SystemClock.uptimeMillis()
         var hidden = lastChromeHidden
 
-        if (scrollY <= topSnapThresholdPx) {
-            hidden = false
-            scrollAccum = 0
-        } else if (dy != 0) {
-            val now = android.os.SystemClock.uptimeMillis()
-            if (now - lastChromeToggleAtMs >= toggleCooldownMs) {
-                // Reset accumulator on direction reversal for crisp Chrome-like reveal.
-                if ((dy > 0 && scrollAccum < 0) || (dy < 0 && scrollAccum > 0)) {
-                    scrollAccum = 0
-                }
-                scrollAccum += dy
-                if (scrollAccum >= toggleThresholdPx && scrollY > hideMinScrollPx && !hidden) {
-                    hidden = true
-                    scrollAccum = 0
-                    lastChromeToggleAtMs = now
-                } else if (scrollAccum <= -toggleThresholdPx && hidden) {
+        // Ignore scroll/clamp events triggered while the outer app bars animate WebView height.
+        if (now - lastResizeAtMs >= resizeIgnoreWindowMs) {
+            if (scrollY <= topSnapThresholdPx) {
+                if (hidden) {
                     hidden = false
-                    scrollAccum = 0
                     lastChromeToggleAtMs = now
                 }
+                scrollAccum = 0
+            } else if (!hidden && dy > 0 && now - lastChromeToggleAtMs >= toggleCooldownMs) {
+                if (scrollablePx > minScrollableToHidePx) {
+                    scrollAccum += dy
+                    if (scrollAccum >= hideThresholdPx && scrollY > hideMinScrollPx) {
+                        hidden = true
+                        scrollAccum = 0
+                        lastChromeToggleAtMs = now
+                    }
+                }
+            } else if (!hidden && dy < 0) {
+                scrollAccum = 0
             }
         }
 

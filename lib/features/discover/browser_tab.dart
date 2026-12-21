@@ -50,7 +50,6 @@ class _BrowserTabState extends ConsumerState<BrowserTab>
   @override
   void initState() {
     super.initState();
-    _addressFocus.addListener(_handleFocusChange);
     final initial = ref.read(settingsProvider).catalogBaseUrl.trim();
     if (isValidHttpUrl(initial)) {
       _lastConfiguredUrl = initial;
@@ -63,17 +62,10 @@ class _BrowserTabState extends ConsumerState<BrowserTab>
 
   @override
   void dispose() {
-    _addressFocus.removeListener(_handleFocusChange);
     _channel?.setMethodCallHandler(null);
     _addressCtrl.dispose();
     _addressFocus.dispose();
     super.dispose();
-  }
-
-  void _handleFocusChange() {
-    if (_addressFocus.hasFocus && widget.isChromeHidden) {
-      widget.onChromeHiddenChanged?.call(false);
-    }
   }
 
   void _onPlatformViewCreated(int viewId) {
@@ -177,6 +169,11 @@ class _BrowserTabState extends ConsumerState<BrowserTab>
     await _channel?.invokeMethod<bool>('scrollToTop');
   }
 
+  Future<void> _exitFullscreen() async {
+    widget.onChromeHiddenChanged?.call(false);
+    await _channel?.invokeMethod<bool>('setChromeHidden', {'hidden': false});
+  }
+
   Future<void> _sendCurrentUrl() async {
     var url = _currentUrl;
     try {
@@ -262,133 +259,132 @@ class _BrowserTabState extends ConsumerState<BrowserTab>
 
     return Column(
       children: [
-        // Collapsible compact browser navigation bar
-        ClipRect(
-          child: AnimatedAlign(
-            alignment: Alignment.topCenter,
-            heightFactor: hideBar ? 0.0 : 1.0,
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            child: Container(
-              color: kSurface,
-              padding: const EdgeInsets.fromLTRB(2, 6, 4, 6),
-              child: Row(
-                children: [
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Back',
-                    icon: const Icon(Icons.arrow_back_rounded, size: 20),
-                    onPressed: _canGoBack
-                        ? () => _channel?.invokeMethod<bool>('goBack')
-                        : null,
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Forward',
-                    icon: const Icon(Icons.arrow_forward_rounded, size: 20),
-                    onPressed: _canGoForward
-                        ? () => _channel?.invokeMethod<bool>('goForward')
-                        : null,
-                  ),
-                  Expanded(
-                    child: SizedBox(
-                      height: 38,
-                      child: TextField(
-                        controller: _addressCtrl,
-                        focusNode: _addressFocus,
-                        keyboardType: TextInputType.url,
-                        textInputAction: TextInputAction.go,
-                        style: const TextStyle(fontSize: 13),
-                        onSubmitted: _loadUrl,
-                        decoration: InputDecoration(
-                          hintText: 'Browse website URL...',
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 0,
-                          ),
-                          filled: true,
-                          fillColor: kSurfaceElevated,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(18),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
+        // Pinned compact browser navigation bar (remains at top in fullscreen)
+        Container(
+          color: kSurface,
+          padding: const EdgeInsets.fromLTRB(2, 6, 4, 6),
+          child: Row(
+            children: [
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Back',
+                icon: const Icon(Icons.arrow_back_rounded, size: 20),
+                onPressed: _canGoBack
+                    ? () => _channel?.invokeMethod<bool>('goBack')
+                    : null,
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Forward',
+                icon: const Icon(Icons.arrow_forward_rounded, size: 20),
+                onPressed: _canGoForward
+                    ? () => _channel?.invokeMethod<bool>('goForward')
+                    : null,
+              ),
+              Expanded(
+                child: SizedBox(
+                  height: 38,
+                  child: TextField(
+                    controller: _addressCtrl,
+                    focusNode: _addressFocus,
+                    keyboardType: TextInputType.url,
+                    textInputAction: TextInputAction.go,
+                    style: const TextStyle(fontSize: 13),
+                    onSubmitted: _loadUrl,
+                    decoration: InputDecoration(
+                      hintText: 'Browse website URL...',
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 0,
+                      ),
+                      filled: true,
+                      fillColor: kSurfaceElevated,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(18),
+                        borderSide: BorderSide.none,
                       ),
                     ),
                   ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: adBlockEnabled
-                        ? (_blockedCount > 0
-                            ? 'Ad blocker ON ($_blockedCount blocked)'
-                            : 'Ad blocker ON')
-                        : 'Ad blocker OFF',
-                    onPressed: () => _toggleAdBlock(adBlockEnabled),
-                    icon: Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        Icon(
-                          adBlockEnabled
-                              ? Icons.shield_rounded
-                              : Icons.shield_outlined,
-                          size: 20,
-                          color: adBlockEnabled ? accent : kTextMuted,
-                        ),
-                        if (adBlockEnabled && _blockedCount > 0)
-                          Positioned(
-                            right: -6,
-                            top: -5,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 3.5,
-                                vertical: 0.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: accent,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                _blockedCount > 99 ? '99+' : '$_blockedCount',
-                                style: TextStyle(
-                                  color: fabFg,
-                                  fontSize: 8.5,
-                                  fontWeight: FontWeight.w800,
-                                  height: 1.1,
-                                ),
-                              ),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: adBlockEnabled
+                    ? (_blockedCount > 0
+                        ? 'Ad blocker ON ($_blockedCount blocked)'
+                        : 'Ad blocker ON')
+                    : 'Ad blocker OFF',
+                onPressed: () => _toggleAdBlock(adBlockEnabled),
+                icon: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(
+                      adBlockEnabled
+                          ? Icons.shield_rounded
+                          : Icons.shield_outlined,
+                      size: 20,
+                      color: adBlockEnabled ? accent : kTextMuted,
+                    ),
+                    if (adBlockEnabled && _blockedCount > 0)
+                      Positioned(
+                        right: -6,
+                        top: -5,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 3.5,
+                            vertical: 0.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accent,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            _blockedCount > 99 ? '99+' : '$_blockedCount',
+                            style: TextStyle(
+                              color: fabFg,
+                              fontSize: 8.5,
+                              fontWeight: FontWeight.w800,
+                              height: 1.1,
                             ),
                           ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: _loading ? 'Stop' : 'Reload',
-                    icon: Icon(
-                      _loading ? Icons.close_rounded : Icons.refresh_rounded,
-                      size: 20,
-                    ),
-                    onPressed: !hasUrl
-                        ? null
-                        : () {
-                            if (_loading) {
-                              _channel?.invokeMethod<bool>('stopLoading');
-                              setState(() => _loading = false);
-                            } else {
-                              _channel?.invokeMethod<bool>('reload');
-                            }
-                          },
-                  ),
-                  if (settings.hasCatalogConfigured)
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Home',
-                      icon: const Icon(Icons.home_outlined, size: 20),
-                      onPressed: () => _loadUrl(settings.catalogBaseUrl),
-                    ),
-                ],
+                        ),
+                      ),
+                  ],
+                ),
               ),
-            ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: _loading ? 'Stop' : 'Reload',
+                icon: Icon(
+                  _loading ? Icons.close_rounded : Icons.refresh_rounded,
+                  size: 20,
+                ),
+                onPressed: !hasUrl
+                    ? null
+                    : () {
+                        if (_loading) {
+                          _channel?.invokeMethod<bool>('stopLoading');
+                          setState(() => _loading = false);
+                        } else {
+                          _channel?.invokeMethod<bool>('reload');
+                        }
+                      },
+              ),
+              if (hideBar)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Show tabs & player',
+                  icon: const Icon(Icons.fullscreen_exit_rounded, size: 22),
+                  onPressed: _exitFullscreen,
+                )
+              else if (settings.hasCatalogConfigured)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Home',
+                  icon: const Icon(Icons.home_outlined, size: 20),
+                  onPressed: () => _loadUrl(settings.catalogBaseUrl),
+                ),
+            ],
           ),
         ),
         if (_loading)

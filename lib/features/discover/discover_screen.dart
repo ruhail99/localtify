@@ -92,11 +92,9 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     return Scaffold(
       body: Column(
         children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
+          Container(
             height: topInset,
-            color: hideChrome ? kBackground : kSurface,
+            color: kSurface,
           ),
           ClipRect(
             child: AnimatedAlign(
