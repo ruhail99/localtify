@@ -523,7 +523,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                   )
                               else
                                 const Text(
-                                  'Tap to view, edit, or import synced .lrc lyrics.',
+                                  'Tap to fetch synced lyrics automatically or add your own.',
                                   style: TextStyle(
                                     fontSize: 14,
                                     color: Colors.white70,

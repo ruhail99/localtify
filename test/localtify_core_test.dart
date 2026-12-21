@@ -6,10 +6,12 @@ import 'package:localtify/core/models/remote_track.dart';
 import 'package:localtify/core/models/track.dart';
 import 'package:localtify/core/services/catalog_service.dart';
 import 'package:localtify/core/services/cover_art_service.dart';
+import 'package:localtify/core/services/lyrics_service.dart';
 import 'package:localtify/core/services/m3u_service.dart';
 import 'package:localtify/core/services/media_store_service.dart';
 import 'package:localtify/core/services/yt_dlp_service.dart';
 import 'package:localtify/core/services/zip_backup_service.dart';
+import 'package:localtify/core/utils/duplicate_detector.dart';
 import 'package:localtify/core/utils/formatters.dart';
 
 void main() {
@@ -303,6 +305,137 @@ void main() {
       expect(configured.hasCatalogConfigured, isTrue);
       expect(configured.catalogHostLabel, 'example.com');
       expect(configured.resolvedSearchEndpoint, 'https://example.com/api/search');
+    });
+  });
+
+  group('LRCLIB lyrics helpers', () {
+    test('prefers synced lyrics, ignores instrumental, and filters duration mismatch', () {
+      final best = LyricsService.pickBestLrcLibMatch(
+        title: 'Midnight City',
+        artist: 'M83',
+        durationMs: 243000,
+        results: [
+          {
+            'trackName': 'Midnight City',
+            'artistName': 'M83',
+            'duration': 244,
+            'instrumental': true,
+            'plainLyrics': 'Should be ignored',
+          },
+          {
+            'trackName': 'Midnight City',
+            'artistName': 'M83',
+            'duration': 243,
+            'plainLyrics': 'Waiting in a car',
+          },
+          {
+            'trackName': 'Midnight City',
+            'artistName': 'M83',
+            'duration': 244,
+            'syncedLyrics': '[00:10.00]Waiting in a car',
+          },
+          {
+            'trackName': 'Midnight City',
+            'artistName': 'M83',
+            'duration': 420,
+            'syncedLyrics': '[00:10.00]Wrong extended remix',
+          },
+        ],
+      );
+      expect(best, isNotNull);
+      expect(best!.synced, isTrue);
+      expect(best.text, contains('Waiting in a car'));
+    });
+  });
+
+  group('YtDlpPlaylistResult', () {
+    test('parses valid entries and drops blank URLs', () {
+      final res = YtDlpPlaylistResult.fromMap({
+        'title': 'Roadtrip Mix',
+        'truncated': true,
+        'entries': [
+          {
+            'url': 'https://www.youtube.com/watch?v=abc12345678',
+            'title': 'Song One',
+            'artist': 'Artist One',
+            'durationMs': 210000,
+          },
+          {
+            'url': '',
+            'title': 'Broken',
+          },
+        ],
+      });
+      expect(res.title, 'Roadtrip Mix');
+      expect(res.truncated, isTrue);
+      expect(res.entries.length, 1);
+      expect(res.entries.first.title, 'Song One');
+      expect(res.entries.first.durationMs, 210000);
+    });
+  });
+
+  group('Duplicate detector', () {
+    test('groups normalized duplicates and recommends highest quality copy', () {
+      const low = LocalTrack(
+        id: '1',
+        title: 'Starlight (Official Video)',
+        artist: 'Muse - Topic',
+        album: 'Downloads',
+        durationMs: 240000,
+        filePath: '/music/low.mp3',
+        contentUri: 'file:///music/low.mp3',
+        fileName: 'low.mp3',
+        folderPath: '/music',
+        folderName: 'music',
+        fileSizeBytes: 3800000,
+        dateAddedMs: 1000,
+        dateModifiedMs: 1000,
+        bitrate: 128000,
+      );
+      const high = LocalTrack(
+        id: '2',
+        title: 'Starlight',
+        artist: 'Muse',
+        album: 'Black Holes',
+        durationMs: 241000,
+        filePath: '/music/high.mp3',
+        contentUri: 'file:///music/high.mp3',
+        fileName: 'high.mp3',
+        folderPath: '/music',
+        folderName: 'music',
+        fileSizeBytes: 9600000,
+        dateAddedMs: 2000,
+        dateModifiedMs: 2000,
+        bitrate: 320000,
+        artworkPath: '/cache/art.jpg',
+      );
+      const unique = LocalTrack(
+        id: '3',
+        title: 'Different Track',
+        artist: 'Other Artist',
+        album: 'Other',
+        durationMs: 180000,
+        filePath: '/music/other.mp3',
+        contentUri: 'file:///music/other.mp3',
+        fileName: 'other.mp3',
+        folderPath: '/music',
+        folderName: 'music',
+        fileSizeBytes: 5000000,
+        dateAddedMs: 3000,
+        dateModifiedMs: 3000,
+        bitrate: 256000,
+        artworkPath: '/cache/other.jpg',
+      );
+
+      final groups = findDuplicateGroups([low, high, unique]);
+      expect(groups.length, 1);
+      expect(groups.first.recommendedKeepPath, '/music/high.mp3');
+      expect(groups.first.extras.map((t) => t.filePath), ['/music/low.mp3']);
+
+      final issues = findMissingMetadataTracks([low, high, unique]);
+      expect(issues.map((t) => t.filePath), ['/music/low.mp3']);
+      expect(hasNoisyVideoTags(low.title), isTrue);
+      expect(hasNoisyVideoTags(high.title), isFalse);
     });
   });
 }

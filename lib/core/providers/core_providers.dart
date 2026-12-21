@@ -12,6 +12,7 @@ import '../services/download_service.dart';
 import '../services/lyrics_service.dart';
 import '../services/m3u_service.dart';
 import '../services/media_store_service.dart';
+import '../services/share_intent_service.dart';
 import '../services/yt_dlp_service.dart';
 import '../services/zip_backup_service.dart';
 
@@ -55,11 +56,31 @@ final coverArtServiceProvider = Provider<CoverArtService>((ref) {
   return CoverArtService();
 });
 
+final shareIntentServiceProvider = Provider<ShareIntentService>((ref) {
+  final service = ShareIntentService();
+  ref.onDispose(service.dispose);
+  return service;
+});
+
+class PendingSharedUrlNotifier extends Notifier<String?> {
+  @override
+  String? build() => null;
+
+  void setUrl(String url) => state = url;
+  void clear() => state = null;
+}
+
+final pendingSharedUrlProvider =
+    NotifierProvider<PendingSharedUrlNotifier, String?>(
+  PendingSharedUrlNotifier.new,
+);
+
 final downloadServiceProvider = Provider<DownloadService>((ref) {
   return DownloadService(
     ref.watch(mediaStoreServiceProvider),
     ref.watch(ytDlpServiceProvider),
     ref.watch(coverArtServiceProvider),
+    lyricsService: ref.watch(lyricsServiceProvider),
   );
 });
 

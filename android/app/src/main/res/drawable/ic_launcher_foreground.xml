@@ -1,33 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Emerald disc -->
-    <path
-        android:fillColor="#1DB954"
-        android:pathData="M54,20A34,34 0 1,0 54,88A34,34 0 1,0 54,20z" />
-    <!-- Subtle inner highlight ring -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#28D164"
-        android:strokeWidth="1.6"
-        android:pathData="M54,24A30,30 0 1,0 54,84A30,30 0 1,0 54,24z" />
-    <!-- Five rounded dark vertical soundwave/equalizer bars evoking local music playback -->
-    <path
-        android:fillColor="#121212"
-        android:pathData="M34.5,48a3,3 0 0,1 6,0v12a3,3 0 0,1 -6,0z" />
-    <path
-        android:fillColor="#121212"
-        android:pathData="M42.75,39a3,3 0 0,1 6,0v30a3,3 0 0,1 -6,0z" />
-    <path
-        android:fillColor="#121212"
-        android:pathData="M51,33.5a3,3 0 0,1 6,0v41a3,3 0 0,1 -6,0z" />
-    <path
-        android:fillColor="#121212"
-        android:pathData="M59.25,42a3,3 0 0,1 6,0v24a3,3 0 0,1 -6,0z" />
-    <path
-        android:fillColor="#121212"
-        android:pathData="M67.5,49.5a3,3 0 0,1 6,0v9a3,3 0 0,1 -6,0z" />
+    <!-- Vibrant Spotify-green circle disc -->
+    <path android:pathData="M54,23 A31,31 0 1,0 54,85 A31,31 0 1,0 54,23 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="24"
+                android:endX="82"
+                android:endY="86">
+                <item android:color="#1ED760" android:offset="0.0" />
+                <item android:color="#1DB954" android:offset="0.65" />
+                <item android:color="#18A84B" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Five symmetrical slightly tilted matte-black pill equalizer bars -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="13">
+        <!-- Bar 1 (outer left, h=13.4, w=5.6, r=2.8) -->
+        <path
+            android:fillColor="#0D0D0D"
+            android:pathData="M32.4,50.1 A2.8,2.8 0 0,1 38.0,50.1 L38.0,57.9 A2.8,2.8 0 0,1 32.4,57.9 Z" />
+        <!-- Bar 2 (inner left, h=24.6, w=5.6, r=2.8) -->
+        <path
+            android:fillColor="#0D0D0D"
+            android:pathData="M41.8,44.5 A2.8,2.8 0 0,1 47.4,44.5 L47.4,63.5 A2.8,2.8 0 0,1 41.8,63.5 Z" />
+        <!-- Bar 3 (center peak, h=37.0, w=5.6, r=2.8) -->
+        <path
+            android:fillColor="#0D0D0D"
+            android:pathData="M51.2,38.3 A2.8,2.8 0 0,1 56.8,38.3 L56.8,69.7 A2.8,2.8 0 0,1 51.2,69.7 Z" />
+        <!-- Bar 4 (inner right, h=24.6, w=5.6, r=2.8) -->
+        <path
+            android:fillColor="#0D0D0D"
+            android:pathData="M60.6,44.5 A2.8,2.8 0 0,1 66.2,44.5 L66.2,63.5 A2.8,2.8 0 0,1 60.6,63.5 Z" />
+        <!-- Bar 5 (outer right, h=13.4, w=5.6, r=2.8) -->
+        <path
+            android:fillColor="#0D0D0D"
+            android:pathData="M70.0,50.1 A2.8,2.8 0 0,1 75.6,50.1 L75.6,57.9 A2.8,2.8 0 0,1 70.0,57.9 Z" />
+    </group>
 </vector>

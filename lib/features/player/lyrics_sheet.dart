@@ -20,11 +20,46 @@ Future<void> showLyricsSheet(BuildContext context, WidgetRef ref) {
   );
 }
 
-class _LyricsSheet extends ConsumerWidget {
+class _LyricsSheet extends ConsumerStatefulWidget {
   const _LyricsSheet();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_LyricsSheet> createState() => _LyricsSheetState();
+}
+
+class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
+  bool _fetching = false;
+
+  Future<void> _fetchOnlineLyrics() async {
+    final track = ref.read(currentTrackProvider).asData?.value;
+    if (track == null || _fetching) return;
+    setState(() => _fetching = true);
+    try {
+      final res =
+          await ref.read(lyricsServiceProvider).fetchAndSaveForTrack(track);
+      if (!mounted) return;
+      if (res.found) {
+        ref.invalidate(currentLyricsProvider);
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.message ?? (res.found ? 'Lyrics saved.' : 'No lyrics found.'),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not fetch lyrics right now.')),
+      );
+    } finally {
+      if (mounted) setState(() => _fetching = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final track = ref.watch(currentTrackProvider).asData?.value;
     final lyricsAsync = ref.watch(currentLyricsProvider);
     final position = ref.watch(positionProvider).asData?.value ?? Duration.zero;
@@ -55,6 +90,17 @@ class _LyricsSheet extends ConsumerWidget {
                     ),
                   ],
                 ),
+              ),
+              IconButton(
+                tooltip: 'Fetch synced lyrics',
+                icon: _fetching
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.cloud_download_outlined),
+                onPressed: _fetching ? null : _fetchOnlineLyrics,
               ),
               IconButton(
                 tooltip: 'Import .lrc file',
@@ -105,15 +151,30 @@ class _LyricsSheet extends ConsumerWidget {
                         ),
                         const SizedBox(height: 6),
                         const Text(
-                          'Place a matching .lrc file in Music/Localtify/, import one, or paste lyrics manually.',
+                          'Fetch synced lyrics from LRCLIB, import a .lrc file, or paste lyrics manually.',
                           textAlign: TextAlign.center,
                           style: TextStyle(color: kTextSecondary, fontSize: 13),
                         ),
                         const SizedBox(height: 18),
                         FilledButton.icon(
+                          onPressed: _fetching ? null : _fetchOnlineLyrics,
+                          icon: _fetching
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.black,
+                                  ),
+                                )
+                              : const Icon(Icons.cloud_download_rounded),
+                          label: Text(_fetching ? 'Searching...' : 'Fetch synced lyrics'),
+                        ),
+                        const SizedBox(height: 8),
+                        TextButton.icon(
                           onPressed: () => _openLyricsEditor(context, ref, ''),
                           icon: const Icon(Icons.add_rounded),
-                          label: const Text('Add lyrics'),
+                          label: const Text('Add manually'),
                         ),
                       ],
                     ),

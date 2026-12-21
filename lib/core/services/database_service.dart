@@ -33,7 +33,7 @@ class DatabaseService {
     final dbPath = p.join(dbDir, 'localtify.db');
     _db = await openDatabase(
       dbPath,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE liked_tracks (
@@ -83,12 +83,80 @@ class DatabaseService {
             added_at_ms INTEGER NOT NULL
           )
         ''');
+        await _createTagOverridesTable(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await _createTagOverridesTable(db);
+        }
       },
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
       },
     );
     return _db!;
+  }
+
+  static Future<void> _createTagOverridesTable(Database db) {
+    return db.execute('''
+      CREATE TABLE IF NOT EXISTS track_tag_overrides (
+        file_path TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        artist TEXT NOT NULL,
+        album TEXT NOT NULL,
+        genre TEXT,
+        updated_at_ms INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  // --- Track tag overrides (fallback for non-MP3 / read-only MediaStore files) ---
+
+  Future<Map<String, ({String title, String artist, String album, String? genre})>>
+      loadTrackTagOverrides() async {
+    final db = await database;
+    final rows = await db.query('track_tag_overrides');
+    return {
+      for (final row in rows)
+        (row['file_path'] as String): (
+          title: (row['title'] as String?) ?? '',
+          artist: (row['artist'] as String?) ?? '',
+          album: (row['album'] as String?) ?? '',
+          genre: row['genre'] as String?,
+        ),
+    };
+  }
+
+  Future<void> saveTrackTagOverride({
+    required String filePath,
+    required String title,
+    required String artist,
+    required String album,
+    String? genre,
+  }) async {
+    final db = await database;
+    final cleanGenre = genre?.trim();
+    await db.insert(
+      'track_tag_overrides',
+      {
+        'file_path': filePath,
+        'title': title.trim(),
+        'artist': artist.trim(),
+        'album': album.trim(),
+        'genre': (cleanGenre != null && cleanGenre.isNotEmpty) ? cleanGenre : null,
+        'updated_at_ms': DateTime.now().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> removeTrackTagOverride(String filePath) async {
+    final db = await database;
+    await db.delete(
+      'track_tag_overrides',
+      where: 'file_path = ?',
+      whereArgs: [filePath],
+    );
   }
 
   // --- Settings ---
@@ -415,6 +483,7 @@ class DatabaseService {
     await db.delete('liked_tracks', where: 'file_path = ?', whereArgs: [filePath]);
     await db.delete('play_stats', where: 'file_path = ?', whereArgs: [filePath]);
     await db.delete('playlist_tracks', where: 'file_path = ?', whereArgs: [filePath]);
+    await db.delete('track_tag_overrides', where: 'file_path = ?', whereArgs: [filePath]);
   }
 
   Future<void> mergePlayStat(TrackPlayStat stat) async {

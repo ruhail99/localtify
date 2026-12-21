@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -22,14 +24,34 @@ class _AppShellState extends ConsumerState<AppShell> {
   int _selectedIndex = 0;
   bool _onboardingPromptShown = false;
   bool _browserFullscreen = false;
+  StreamSubscription<String>? _shareSub;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    final shareService = ref.read(shareIntentServiceProvider);
+    shareService.ensureListening();
+    _shareSub = shareService.sharedUrls.listen(_handleSharedUrl);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       ref.read(audioPermissionProvider.notifier).checkPermission();
       _maybeShowOnboarding(ref.read(settingsProvider));
+      final initialUrl = await shareService.getInitialSharedUrl();
+      if (initialUrl != null && mounted) {
+        _handleSharedUrl(initialUrl);
+      }
     });
+  }
+
+  @override
+  void dispose() {
+    _shareSub?.cancel();
+    super.dispose();
+  }
+
+  void _handleSharedUrl(String url) {
+    if (!mounted) return;
+    ref.read(pendingSharedUrlProvider.notifier).setUrl(url);
+    _openTab(2);
   }
 
   void _maybeShowOnboarding(AppSettings settings) {

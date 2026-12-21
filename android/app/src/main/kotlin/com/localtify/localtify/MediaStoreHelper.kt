@@ -21,7 +21,9 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MediaStoreHelper(private val context: Context) {
     private val executor = Executors.newSingleThreadExecutor()
@@ -117,6 +119,7 @@ class MediaStoreHelper(private val context: Context) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             projection.add(MediaStore.Audio.Media.BITRATE)
+            projection.add(MediaStore.Audio.Media.GENRE)
         }
 
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%'"
@@ -148,6 +151,9 @@ class MediaStoreHelper(private val context: Context) {
                 } else -1
                 val bitrateCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     cursor.getColumnIndex(MediaStore.Audio.Media.BITRATE)
+                } else -1
+                val genreCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    cursor.getColumnIndex(MediaStore.Audio.Media.GENRE)
                 } else -1
 
                 while (cursor.moveToNext()) {
@@ -204,7 +210,9 @@ class MediaStoreHelper(private val context: Context) {
                         "title" to cleanTag(rawTitle, fallbackTitle),
                         "artist" to cleanTag(rawArtist, "Unknown Artist"),
                         "album" to cleanTag(rawAlbum, folderName.ifBlank { "Localtify" }),
-                        "genre" to null,
+                        "genre" to (if (genreCol >= 0 && !cursor.isNull(genreCol)) {
+                            cursor.getString(genreCol)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("<unknown>", true) }
+                        } else null),
                         "durationMs" to (if (durationCol >= 0) cursor.getLong(durationCol) else 0L),
                         "filePath" to path,
                         "contentUri" to contentUri,
@@ -433,6 +441,93 @@ class MediaStoreHelper(private val context: Context) {
             } catch (e: Exception) {
                 mainHandler.post {
                     result.error("ARTWORK_ERROR", e.message ?: "Failed to embed cover art", null)
+                }
+            }
+        }
+    }
+
+    fun updateTrackTagsAsync(
+        audioPath: String,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String?,
+        result: MethodChannel.Result,
+    ) {
+        executor.execute {
+            try {
+                val audioFile = File(audioPath)
+                if (!audioFile.exists()) {
+                    mainHandler.post {
+                        result.error("MISSING_FILE", "Audio file not found", null)
+                    }
+                    return@execute
+                }
+
+                var embedded = false
+                if (extensionOf(audioFile.name) == "mp3") {
+                    val tempOut = File(context.cacheDir, "tag_edit_${System.currentTimeMillis()}.mp3")
+                    try {
+                        if (Mp3TagHelper.writeTagsToFile(audioFile, tempOut, title, artist, album, genre)) {
+                            embedded = overwriteAudioFile(audioFile, tempOut)
+                        }
+                    } finally {
+                        if (tempOut.exists()) tempOut.delete()
+                    }
+                }
+
+                var mediaStoreUpdated = false
+                try {
+                    val uri = context.contentResolver.query(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        arrayOf(MediaStore.Audio.Media._ID),
+                        "${MediaStore.Audio.Media.DATA} = ?",
+                        arrayOf(audioFile.absolutePath),
+                        null,
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            ContentUris.withAppendedId(
+                                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                                cursor.getLong(0),
+                            )
+                        } else null
+                    }
+                    if (uri != null) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Audio.Media.TITLE, title.trim())
+                            put(MediaStore.Audio.Media.ARTIST, artist.trim())
+                            put(MediaStore.Audio.Media.ALBUM, album.trim())
+                        }
+                        mediaStoreUpdated = context.contentResolver.update(uri, values, null, null) > 0
+                    }
+                } catch (_: Exception) {
+                    // Android 10+ scoped storage may reject direct ContentValues updates for foreign files.
+                }
+
+                if (embedded) {
+                    val latch = CountDownLatch(1)
+                    try {
+                        MediaScannerConnection.scanFile(
+                            context,
+                            arrayOf(audioFile.absolutePath),
+                            null,
+                        ) { _, _ -> latch.countDown() }
+                        latch.await(2, TimeUnit.SECONDS)
+                    } catch (_: Exception) {
+                    }
+                }
+
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "embedded" to embedded,
+                            "mediaStoreUpdated" to mediaStoreUpdated,
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error("TAG_ERROR", e.message ?: "Failed to update track tags", null)
                 }
             }
         }

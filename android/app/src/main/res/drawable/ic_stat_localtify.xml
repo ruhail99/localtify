@@ -4,20 +4,24 @@
     android:height="24dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Monochrome white Localtify soundwave bars for status bar and Origin Island -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M24,44a4.5,4.5 0 0,1 9,0v20a4.5,4.5 0 0,1 -9,0z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M37,32a4.5,4.5 0 0,1 9,0v44a4.5,4.5 0 0,1 -9,0z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M49.5,22a4.5,4.5 0 0,1 9,0v64a4.5,4.5 0 0,1 -9,0z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M62,34a4.5,4.5 0 0,1 9,0v40a4.5,4.5 0 0,1 -9,0z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M75,45a4.5,4.5 0 0,1 9,0v18a4.5,4.5 0 0,1 -9,0z" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="13">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M10.4,44.5 A6.2,6.2 0 0,1 22.8,44.5 L22.8,63.5 A6.2,6.2 0 0,1 10.4,63.5 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M29.1,31.5 A6.2,6.2 0 0,1 41.5,31.5 L41.5,76.5 A6.2,6.2 0 0,1 29.1,76.5 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M47.8,19.5 A6.2,6.2 0 0,1 60.2,19.5 L60.2,88.5 A6.2,6.2 0 0,1 47.8,88.5 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M66.5,31.5 A6.2,6.2 0 0,1 78.9,31.5 L78.9,76.5 A6.2,6.2 0 0,1 66.5,76.5 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M85.2,44.5 A6.2,6.2 0 0,1 97.6,44.5 L97.6,63.5 A6.2,6.2 0 0,1 85.2,63.5 Z" />
+    </group>
 </vector>

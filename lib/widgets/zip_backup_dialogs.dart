@@ -5,7 +5,6 @@ import 'package:share_plus/share_plus.dart';
 
 import '../app/theme.dart';
 import '../core/providers/core_providers.dart';
-import '../core/providers/download_providers.dart';
 import '../core/providers/library_providers.dart';
 import '../core/services/zip_backup_service.dart';
 import '../core/utils/formatters.dart';
@@ -248,7 +247,6 @@ Future<void> runImportZipFlow(BuildContext context, WidgetRef ref) async {
     ref.invalidate(playlistsProvider);
     ref.invalidate(likedPathsProvider);
     ref.invalidate(playStatsProvider);
-    ref.invalidate(rssFeedsProvider);
 
     if (context.mounted) {
       Navigator.of(context, rootNavigator: true).pop();

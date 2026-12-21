@@ -4,11 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/theme.dart';
 import '../../core/models/app_settings.dart';
+import '../../core/providers/batch_metadata_provider.dart';
 import '../../core/providers/core_providers.dart';
 import '../../core/providers/library_providers.dart';
+import '../../core/utils/duplicate_detector.dart';
 import '../../core/utils/formatters.dart';
 import '../../widgets/catalog_setup_dialog.dart';
 import '../../widgets/zip_backup_dialogs.dart';
+import '../library/cleanup_screen.dart';
 import '../player/equalizer_sheet.dart';
 
 class SettingsScreen extends ConsumerWidget {
@@ -21,6 +24,13 @@ class SettingsScreen extends ConsumerWidget {
     final folder = ref.watch(musicFolderInfoProvider).asData?.value;
     final tracks = ref.watch(libraryProvider).asData?.value ?? const [];
     final stats = ref.watch(playStatsProvider).asData?.value ?? const {};
+    final batch = ref.watch(batchMetadataProvider);
+    final accent = settings.accent.color;
+    final missingArtCount = tracks
+        .where((t) => t.artworkPath == null || t.artworkPath!.isEmpty)
+        .length;
+    final duplicateCount = findDuplicateGroups(tracks, stats: stats)
+        .fold<int>(0, (sum, g) => sum + g.extras.length);
     final totalSizeBytes =
         tracks.fold<int>(0, (sum, t) => sum + t.fileSizeBytes);
     final totalListenMs =
@@ -79,6 +89,109 @@ class SettingsScreen extends ConsumerWidget {
             },
           ),
           const Divider(),
+          const _Header('Library Maintenance'),
+          if (batch.running)
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: kSurfaceElevated,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          batch.kind == BatchMetadataKind.coverArt
+                              ? 'Fetching cover art (${batch.current}/${batch.total})'
+                              : batch.total > 0
+                                  ? 'Fetching lyrics (${batch.current}/${batch.total})'
+                                  : batch.currentTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed:
+                            ref.read(batchMetadataProvider.notifier).cancel,
+                        child: const Text('Cancel'),
+                      ),
+                    ],
+                  ),
+                  if (batch.total > 0 && batch.currentTitle.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        batch.currentTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: kTextSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  LinearProgressIndicator(
+                    value: batch.total > 0 ? batch.progress : null,
+                    color: accent,
+                  ),
+                ],
+              ),
+            )
+          else if (batch.lastSummary != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: Text(
+                batch.lastSummary!,
+                style: TextStyle(color: accent, fontSize: 12.5),
+              ),
+            ),
+          ListTile(
+            leading: const Icon(Icons.image_search_rounded),
+            title: const Text('Fetch missing cover art'),
+            subtitle: Text(
+              missingArtCount == 0
+                  ? 'All songs already have cover art'
+                  : '$missingArtCount song${missingArtCount == 1 ? '' : 's'} missing artwork',
+              style: const TextStyle(color: kTextSecondary, fontSize: 12),
+            ),
+            enabled: !batch.running,
+            onTap: () => ref
+                .read(batchMetadataProvider.notifier)
+                .fetchMissingCoverArt(),
+          ),
+          ListTile(
+            leading: const Icon(Icons.lyrics_outlined),
+            title: const Text('Fetch missing synced lyrics'),
+            subtitle: const Text(
+              'Searches LRCLIB and saves .lrc files beside your tracks',
+              style: TextStyle(color: kTextSecondary, fontSize: 12),
+            ),
+            enabled: !batch.running,
+            onTap: () =>
+                ref.read(batchMetadataProvider.notifier).fetchMissingLyrics(),
+          ),
+          ListTile(
+            leading: const Icon(Icons.cleaning_services_outlined),
+            title: const Text('Cleanup & duplicate detector'),
+            subtitle: Text(
+              duplicateCount == 0
+                  ? 'Scan duplicates, missing tags, and noisy video titles'
+                  : '$duplicateCount possible duplicate file${duplicateCount == 1 ? '' : 's'} found',
+              style: const TextStyle(color: kTextSecondary, fontSize: 12),
+            ),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => const CleanupScreen(),
+              ),
+            ),
+          ),
+          const Divider(),
           const _Header('Backup & Setup (ZIP)'),
           ListTile(
             leading: const Icon(Icons.archive_outlined),
@@ -125,7 +238,7 @@ class SettingsScreen extends ConsumerWidget {
             secondary: const Icon(Icons.lyrics_outlined),
             title: const Text('Auto-download matching .lrc lyrics'),
             subtitle: const Text(
-              'Saves lyrics beside MP3 when provided by your catalog API',
+              'Automatically searches LRCLIB and saves .lrc lyrics after downloads',
               style: TextStyle(color: kTextSecondary, fontSize: 12),
             ),
             value: settings.autoDownloadLyrics,

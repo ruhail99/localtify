@@ -6,8 +6,10 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/remote_track.dart';
+import '../models/track.dart';
 import '../utils/formatters.dart';
 import 'cover_art_service.dart';
+import 'lyrics_service.dart';
 import 'media_store_service.dart';
 import 'yt_dlp_service.dart';
 
@@ -25,6 +27,7 @@ class DownloadService {
   final MediaStoreService _mediaStore;
   final YtDlpService _ytDlp;
   final CoverArtService _coverArt;
+  final LyricsService? _lyricsService;
   final Dio _lyricsDio = Dio(
     BaseOptions(
       connectTimeout: const Duration(seconds: 20),
@@ -36,7 +39,12 @@ class DownloadService {
   );
   final Set<String> _cancelledTaskIds = {};
 
-  DownloadService(this._mediaStore, this._ytDlp, this._coverArt);
+  DownloadService(
+    this._mediaStore,
+    this._ytDlp,
+    this._coverArt, {
+    LyricsService? lyricsService,
+  }) : _lyricsService = lyricsService;
 
   Future<bool> cancel(String taskId) {
     _cancelledTaskIds.add(taskId);
@@ -50,6 +58,7 @@ class DownloadService {
     required void Function(double progress, int etaSeconds, String line)
         onProgress,
     required void Function() onSaving,
+    String? notificationTitle,
   }) async {
     if (!isValidHttpUrl(track.audioUrl)) {
       throw const FormatException('Only http:// and https:// URLs are supported.');
@@ -85,6 +94,7 @@ class DownloadService {
         audioFormat: 'mp3',
         embedMetadata: true,
         embedThumbnail: true,
+        displayTitle: notificationTitle ?? track.title,
       );
 
       if (_cancelledTaskIds.contains(taskId)) {
@@ -148,24 +158,45 @@ class DownloadService {
         }
       }
 
-      if (autoDownloadLyrics &&
-          track.lyricsUrl != null &&
-          isValidHttpUrl(track.lyricsUrl!)) {
-        try {
-          final lrcName = '${p.basenameWithoutExtension(savedPath)}.lrc';
-          final lrcTemp = p.join(
-            taskDir.path,
-            'dl_lrc_${DateTime.now().millisecondsSinceEpoch}.lrc',
-          );
-          await _lyricsDio.download(track.lyricsUrl!, lrcTemp);
-          await _mediaStore.saveSidecarFile(
-            sourcePath: lrcTemp,
-            fileName: lrcName,
-            mimeType: 'text/plain',
-            overwrite: true,
-          );
-        } catch (_) {
-          // Lyrics are optional; never fail the audio download.
+      if (autoDownloadLyrics) {
+        if (track.lyricsUrl != null && isValidHttpUrl(track.lyricsUrl!)) {
+          try {
+            final lrcName = '${p.basenameWithoutExtension(savedPath)}.lrc';
+            final lrcTemp = p.join(
+              taskDir.path,
+              'dl_lrc_${DateTime.now().millisecondsSinceEpoch}.lrc',
+            );
+            await _lyricsDio.download(track.lyricsUrl!, lrcTemp);
+            await _mediaStore.saveSidecarFile(
+              sourcePath: lrcTemp,
+              fileName: lrcName,
+              mimeType: 'text/plain',
+              overwrite: true,
+            );
+          } catch (_) {
+            // Lyrics are optional; never fail the audio download.
+          }
+        } else if (_lyricsService != null) {
+          try {
+            final tempTrack = LocalTrack(
+              id: resolvedTrack.id,
+              title: resolvedTrack.title,
+              artist: resolvedTrack.artist,
+              album: resolvedTrack.album,
+              durationMs: resolvedTrack.durationMs,
+              filePath: savedPath,
+              contentUri: '',
+              fileName: p.basename(savedPath),
+              folderPath: p.dirname(savedPath),
+              folderName: 'Localtify',
+              fileSizeBytes: resolvedTrack.fileSizeBytes,
+              dateAddedMs: 0,
+              dateModifiedMs: 0,
+            );
+            await _lyricsService.fetchAndSaveForTrack(tempTrack);
+          } catch (_) {
+            // Auto-lyrics lookup is best-effort.
+          }
         }
       }
 

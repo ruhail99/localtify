@@ -89,6 +89,67 @@ class YtDlpUpdateResult {
   bool get isAlreadyUpToDate => status.toUpperCase() == 'ALREADY_UP_TO_DATE';
 }
 
+class YtDlpPlaylistEntry {
+  final String url;
+  final String title;
+  final String artist;
+  final int durationMs;
+  final String? thumbnailUrl;
+
+  const YtDlpPlaylistEntry({
+    required this.url,
+    required this.title,
+    required this.artist,
+    this.durationMs = 0,
+    this.thumbnailUrl,
+  });
+
+  factory YtDlpPlaylistEntry.fromMap(Map<Object?, Object?> map) {
+    return YtDlpPlaylistEntry(
+      url: (map['url'] as String?)?.trim() ?? '',
+      title: (map['title'] as String?)?.trim() ?? 'Track',
+      artist: (map['artist'] as String?)?.trim() ?? '',
+      durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
+      thumbnailUrl: YtDlpDownloadResult._cleanOptional(map['thumbnailUrl']),
+    );
+  }
+}
+
+class YtDlpPlaylistResult {
+  final String title;
+  final List<YtDlpPlaylistEntry> entries;
+  final bool truncated;
+
+  const YtDlpPlaylistResult({
+    required this.title,
+    required this.entries,
+    this.truncated = false,
+  });
+
+  factory YtDlpPlaylistResult.fromMap(Map<Object?, Object?> map) {
+    final rawEntries = map['entries'];
+    final parsed = <YtDlpPlaylistEntry>[];
+    if (rawEntries is List) {
+      for (final item in rawEntries) {
+        if (item is Map) {
+          final entry =
+              YtDlpPlaylistEntry.fromMap(item.cast<Object?, Object?>());
+          if (entry.url.isNotEmpty) {
+            parsed.add(entry);
+          }
+        }
+      }
+    }
+    return YtDlpPlaylistResult(
+      title: (map['title'] as String?)?.trim().isNotEmpty == true
+          ? (map['title'] as String).trim()
+          : 'Playlist',
+      entries: parsed,
+      truncated: map['truncated'] == true,
+    );
+  }
+}
+
 class YtDlpCancelledException implements Exception {
   final String message;
   const YtDlpCancelledException([this.message = 'Cancelled']);
@@ -139,6 +200,28 @@ class YtDlpService {
     }
   }
 
+  Future<YtDlpPlaylistResult> extractPlaylist({
+    required String url,
+    int maxEntries = 100,
+  }) async {
+    _ensureSupported();
+    try {
+      final raw = await _methodChannel.invokeMapMethod<String, dynamic>(
+        'extractPlaylist',
+        {
+          'url': url,
+          'maxEntries': maxEntries,
+        },
+      );
+      if (raw == null) {
+        throw const FormatException('Could not read playlist info.');
+      }
+      return YtDlpPlaylistResult.fromMap(raw);
+    } on PlatformException catch (e) {
+      throw FormatException(e.message ?? 'Failed to read playlist.');
+    }
+  }
+
   Future<YtDlpDownloadResult> downloadAudio({
     required String url,
     required String taskId,
@@ -146,6 +229,7 @@ class YtDlpService {
     String audioFormat = 'mp3',
     bool embedMetadata = true,
     bool embedThumbnail = true,
+    String displayTitle = '',
   }) async {
     _ensureSupported();
     try {
@@ -158,6 +242,7 @@ class YtDlpService {
           'audioFormat': audioFormat,
           'embedMetadata': embedMetadata,
           'embedThumbnail': embedThumbnail,
+          'displayTitle': displayTitle,
         },
       );
       if (raw == null) {
@@ -187,6 +272,33 @@ class YtDlpService {
     } catch (_) {
       return false;
     }
+  }
+
+  Future<void> showDownloadFinishedNotification({
+    required String title,
+    required String message,
+    bool isError = false,
+  }) async {
+    if (!isSupported) return;
+    try {
+      await _methodChannel.invokeMethod<bool>(
+        'showDownloadFinishedNotification',
+        {
+          'title': title,
+          'message': message,
+          'isError': isError,
+        },
+      );
+    } catch (_) {}
+  }
+
+  Future<void> clearDownloadProgressNotification() async {
+    if (!isSupported) return;
+    try {
+      await _methodChannel.invokeMethod<bool>(
+        'clearDownloadProgressNotification',
+      );
+    } catch (_) {}
   }
 
   void _ensureSupported() {

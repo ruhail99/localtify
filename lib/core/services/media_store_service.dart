@@ -42,6 +42,16 @@ class EmbedArtworkResult {
   });
 }
 
+class UpdateTrackTagsResult {
+  final bool embedded;
+  final bool mediaStoreUpdated;
+
+  const UpdateTrackTagsResult({
+    required this.embedded,
+    required this.mediaStoreUpdated,
+  });
+}
+
 class MediaStoreService {
   static const _channel = MethodChannel('com.localtify/media_store');
 
@@ -116,6 +126,42 @@ class MediaStoreService {
       );
     } catch (_) {
       return const EmbedArtworkResult(embedded: false);
+    }
+  }
+
+  Future<UpdateTrackTagsResult> updateTrackTags({
+    required String audioPath,
+    required String title,
+    required String artist,
+    required String album,
+    String? genre,
+  }) async {
+    if (!_isAndroid) {
+      return const UpdateTrackTagsResult(
+        embedded: false,
+        mediaStoreUpdated: false,
+      );
+    }
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'updateTrackTags',
+        {
+          'audioPath': audioPath,
+          'title': title,
+          'artist': artist,
+          'album': album,
+          'genre': genre,
+        },
+      );
+      return UpdateTrackTagsResult(
+        embedded: raw?['embedded'] == true,
+        mediaStoreUpdated: raw?['mediaStoreUpdated'] == true,
+      );
+    } catch (_) {
+      return const UpdateTrackTagsResult(
+        embedded: false,
+        mediaStoreUpdated: false,
+      );
     }
   }
 

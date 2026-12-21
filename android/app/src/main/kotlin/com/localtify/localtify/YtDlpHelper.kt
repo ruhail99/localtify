@@ -112,6 +112,167 @@ class YtDlpHelper(private val context: Context) {
         }
     }
 
+    fun extractPlaylistEntriesAsync(
+        url: String,
+        maxEntries: Int,
+        result: MethodChannel.Result,
+    ) {
+        executor.execute {
+            try {
+                val trimmedUrl = url.trim()
+                val lowerUrl = trimmedUrl.lowercase(Locale.ROOT)
+                if (!lowerUrl.startsWith("http://") && !lowerUrl.startsWith("https://")) {
+                    mainHandler.post {
+                        result.error(
+                            "INVALID_URL",
+                            "Only http:// and https:// URLs are supported.",
+                            null,
+                        )
+                    }
+                    return@execute
+                }
+                ensureInitialized()
+                val limit = maxEntries.coerceIn(1, 100)
+                val request = YoutubeDLRequest(trimmedUrl).apply {
+                    addOption("--flat-playlist")
+                    addOption("--dump-single-json")
+                    addOption("--no-warnings")
+                    addOption("--playlist-end", (limit + 1).toString())
+                }
+                val processId = "playlist_${System.currentTimeMillis()}"
+                val response = YoutubeDL.getInstance().execute(request, processId)
+                val rawOut = response.out.trim()
+                val jsonStart = rawOut.indexOf('{')
+                if (jsonStart < 0) {
+                    val hint = extractErrorHint(response.err.ifBlank { rawOut })
+                    mainHandler.post {
+                        result.error(
+                            "PLAYLIST_ERROR",
+                            hint ?: "Could not read playlist metadata from URL.",
+                            null,
+                        )
+                    }
+                    return@execute
+                }
+                val root = JSONObject(rawOut.substring(jsonStart))
+                val playlistTitle = root.nonBlankString("title", "playlist_title") ?: "Playlist"
+                val entriesJson = root.optJSONArray("entries")
+                val entries = mutableListOf<Map<String, Any?>>()
+                var truncated = false
+
+                if (entriesJson != null && entriesJson.length() > 0) {
+                    for (i in 0 until entriesJson.length()) {
+                        val obj = entriesJson.optJSONObject(i) ?: continue
+                        val rawTitle = obj.nonBlankString("title") ?: ""
+                        if (rawTitle.equals("[Deleted video]", true) ||
+                            rawTitle.equals("[Private video]", true)
+                        ) {
+                            continue
+                        }
+                        val entryUrl = resolveEntryUrl(obj) ?: continue
+                        if (entries.size >= limit) {
+                            truncated = true
+                            break
+                        }
+                        val durationSec = if (obj.has("duration") && !obj.isNull("duration")) {
+                            obj.optDouble("duration", 0.0)
+                        } else 0.0
+                        val durationMs = if (durationSec > 0 && !durationSec.isNaN()) {
+                            (durationSec * 1000.0).toLong()
+                        } else 0L
+                        val artist = obj.nonBlankString("artist", "creator", "uploader", "channel")
+                            ?: root.nonBlankString("uploader", "channel")
+                            ?: ""
+                        val thumb = extractBestThumbnail(obj)
+                            ?: root.nonBlankString("thumbnail")
+                        entries.add(
+                            mapOf(
+                                "url" to entryUrl,
+                                "title" to rawTitle.ifBlank { "Track ${entries.size + 1}" },
+                                "artist" to artist,
+                                "durationMs" to durationMs,
+                                "thumbnailUrl" to thumb,
+                            )
+                        )
+                    }
+                } else {
+                    val singleUrl = root.nonBlankString("webpage_url", "original_url") ?: trimmedUrl
+                    entries.add(
+                        mapOf(
+                            "url" to singleUrl,
+                            "title" to (root.nonBlankString("track", "title") ?: "Track"),
+                            "artist" to (root.nonBlankString("artist", "creator", "uploader", "channel") ?: ""),
+                            "durationMs" to ((root.optDouble("duration", 0.0).takeIf { !it.isNaN() && it > 0 } ?: 0.0) * 1000.0).toLong(),
+                            "thumbnailUrl" to extractBestThumbnail(root),
+                        )
+                    )
+                }
+
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "title" to playlistTitle,
+                            "entries" to entries,
+                            "truncated" to truncated,
+                        )
+                    )
+                }
+            } catch (e: Throwable) {
+                val message = extractErrorHint(e.message)
+                    ?: formatThrowable(e, "Failed to read playlist URL.")
+                mainHandler.post {
+                    result.error("PLAYLIST_ERROR", message, null)
+                }
+            }
+        }
+    }
+
+    private fun resolveEntryUrl(obj: JSONObject): String? {
+        val direct = obj.nonBlankString("webpage_url", "url")
+        if (direct != null) {
+            val lower = direct.lowercase(Locale.ROOT)
+            if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                return direct
+            }
+            val ieKey = obj.nonBlankString("ie_key")?.lowercase(Locale.ROOT) ?: ""
+            if (ieKey.contains("youtube") && direct.matches(Regex("^[a-zA-Z0-9_-]{11}$"))) {
+                return "https://www.youtube.com/watch?v=$direct"
+            }
+        }
+        val id = obj.nonBlankString("id")
+        val ieKey = obj.nonBlankString("ie_key")?.lowercase(Locale.ROOT) ?: ""
+        if (id != null && ieKey.contains("youtube")) {
+            return "https://www.youtube.com/watch?v=$id"
+        }
+        return null
+    }
+
+    private fun extractBestThumbnail(obj: JSONObject): String? {
+        val direct = obj.nonBlankString("thumbnail")
+        if (direct != null) return direct
+        val thumbs = obj.optJSONArray("thumbnails") ?: return null
+        var bestUrl: String? = null
+        var bestScore = -1
+        for (i in 0 until thumbs.length()) {
+            val t = thumbs.optJSONObject(i) ?: continue
+            val u = t.nonBlankString("url") ?: continue
+            val w = t.optInt("width", 0)
+            val h = t.optInt("height", 0)
+            val score = if (w > 0 || h > 0) w * maxOf(1, h) else i
+            if (score >= bestScore) {
+                bestScore = score
+                bestUrl = u
+            }
+        }
+        return bestUrl
+    }
+
+    init {
+        DownloadNotificationHelper.registerCancelHandler { taskId ->
+            cancelDownload(taskId)
+        }
+    }
+
     fun downloadAudioAsync(
         url: String,
         taskId: String,
@@ -119,6 +280,7 @@ class YtDlpHelper(private val context: Context) {
         audioFormat: String,
         embedMetadata: Boolean,
         embedThumbnail: Boolean,
+        displayTitle: String,
         result: MethodChannel.Result,
     ) {
         executor.execute {
@@ -183,8 +345,39 @@ class YtDlpHelper(private val context: Context) {
                     addOption("-o", File(outputDir, "track.%(ext)s").absolutePath)
                 }
 
+                val notifTitle = displayTitle.trim().ifBlank { "Downloading audio..." }
+                DownloadNotificationHelper.showProgress(
+                    context = context,
+                    taskId = taskId,
+                    title = notifTitle,
+                    detail = "Starting yt-dlp...",
+                    percent = 0,
+                    indeterminate = true,
+                    force = true,
+                )
+
                 val response = YoutubeDL.getInstance().execute(request, taskId) { progress, etaInSeconds, line ->
                     emitProgress(taskId, progress, etaInSeconds, line ?: "")
+                    val safePct = if (progress.isNaN() || progress.isInfinite()) 0 else progress.toInt().coerceIn(0, 100)
+                    val detail = buildString {
+                        if (safePct > 0) {
+                            append("$safePct%")
+                            if (etaInSeconds > 0) {
+                                append(" • ETA ${formatEta(etaInSeconds)}")
+                            }
+                        } else {
+                            val trimmed = line?.trim().orEmpty()
+                            append(if (trimmed.isNotEmpty()) trimmed.take(64) else "Preparing audio...")
+                        }
+                    }
+                    DownloadNotificationHelper.showProgress(
+                        context = context,
+                        taskId = taskId,
+                        title = notifTitle,
+                        detail = detail,
+                        percent = safePct,
+                        indeterminate = safePct <= 0,
+                    )
                 }
 
                 if (cancelledTasks.contains(taskId)) {
@@ -197,6 +390,7 @@ class YtDlpHelper(private val context: Context) {
                 val audioFile = findDownloadedAudioFile(outputDir)
                 if (audioFile == null || !audioFile.exists() || audioFile.length() == 0L) {
                     val hint = extractErrorHint(response.err.ifBlank { response.out })
+                    DownloadNotificationHelper.clearProgress(context)
                     mainHandler.post {
                         result.error(
                             "NO_OUTPUT",
@@ -206,6 +400,16 @@ class YtDlpHelper(private val context: Context) {
                     }
                     return@execute
                 }
+
+                DownloadNotificationHelper.showProgress(
+                    context = context,
+                    taskId = taskId,
+                    title = notifTitle,
+                    detail = "Embedding cover art & saving...",
+                    percent = 100,
+                    indeterminate = true,
+                    force = true,
+                )
 
                 val thumbnailFile = findThumbnailFile(outputDir)
                 var hasEmbeddedArtwork = Mp3ArtworkHelper.hasEmbeddedArtwork(audioFile)
@@ -273,8 +477,11 @@ class YtDlpHelper(private val context: Context) {
         if (taskId.isBlank()) return false
         cancelledTasks.add(taskId)
         return try {
-            YoutubeDL.getInstance().destroyProcessById(taskId)
+            val ok = YoutubeDL.getInstance().destroyProcessById(taskId)
+            DownloadNotificationHelper.clearProgress(context)
+            ok
         } catch (_: Exception) {
+            DownloadNotificationHelper.clearProgress(context)
             false
         }
     }
@@ -363,6 +570,13 @@ class YtDlpHelper(private val context: Context) {
             }
         }
         return null
+    }
+
+    private fun formatEta(seconds: Long): String {
+        val m = seconds / 60L
+        val s = seconds % 60L
+        return if (m > 0) String.format(Locale.ROOT, "%d:%02d", m, s)
+        else String.format(Locale.ROOT, "0:%02d", s)
     }
 
     private fun formatThrowable(t: Throwable, fallback: String): String {

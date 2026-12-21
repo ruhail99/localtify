@@ -11,6 +11,8 @@ import '../../app/theme.dart';
 import '../../core/models/track.dart';
 import '../../core/providers/core_providers.dart';
 import '../../core/providers/library_providers.dart';
+import '../../core/providers/player_providers.dart';
+import '../../core/services/cover_art_service.dart';
 import '../../core/utils/formatters.dart';
 import '../../widgets/add_to_playlist_sheet.dart';
 import '../../widgets/artwork_image.dart';
@@ -129,12 +131,29 @@ class _TrackOptionsSheet extends ConsumerWidget {
               },
             ),
             ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('Edit tags'),
+              onTap: () {
+                Navigator.pop(context);
+                showEditTagsDialog(context, ref, track);
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.image_search_rounded),
               title: const Text('Fetch cover art'),
               onTap: () async {
                 final messenger = ScaffoldMessenger.of(context);
                 Navigator.pop(context);
-                await _fetchCoverArt(ref, messenger, track);
+                await fetchCoverArtForTrack(ref, messenger, track);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.lyrics_outlined),
+              title: const Text('Fetch synced lyrics'),
+              onTap: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                Navigator.pop(context);
+                await _fetchLyrics(ref, messenger, track);
               },
             ),
             ListTile(
@@ -253,71 +272,215 @@ class _TrackOptionsSheet extends ConsumerWidget {
     );
   }
 
-  Future<void> _fetchCoverArt(
+  Future<void> _fetchLyrics(
     WidgetRef ref,
     ScaffoldMessengerState messenger,
     LocalTrack track,
   ) async {
     messenger.showSnackBar(
-      SnackBar(content: Text('Searching cover art for "${track.title}"...')),
+      SnackBar(content: Text('Searching lyrics for "${track.title}"...')),
     );
-    File? tempFile;
     try {
-      final coverArt = ref.read(coverArtServiceProvider);
-      final url = await coverArt.searchCoverArtUrl(
-        title: track.title,
-        artist: track.artist,
-      );
-      if (url == null) {
-        messenger.showSnackBar(
-          const SnackBar(content: Text('No matching cover art found.')),
-        );
-        return;
+      final res = await ref.read(lyricsServiceProvider).fetchAndSaveForTrack(track);
+      if (res.found) {
+        final active = ref.read(currentTrackProvider).asData?.value;
+        if (active?.filePath == track.filePath) {
+          ref.invalidate(currentLyricsProvider);
+        }
       }
-      final tempDir = await getTemporaryDirectory();
-      final tempPath = p.join(
-        tempDir.path,
-        'cover_fetch_${DateTime.now().millisecondsSinceEpoch}.jpg',
-      );
-      tempFile = File(tempPath);
-      final downloaded = await coverArt.downloadImage(
-        url: url,
-        targetPath: tempPath,
-      );
-      if (downloaded == null) {
-        messenger.showSnackBar(
-          const SnackBar(content: Text('Failed to download cover image.')),
-        );
-        return;
-      }
-      final result = await ref.read(mediaStoreServiceProvider).embedArtwork(
-            audioPath: track.filePath,
-            imagePath: downloaded,
-            saveSidecarOnFallback: true,
-          );
-      if (result.artworkPath != null) {
-        await FileImage(File(result.artworkPath!)).evict();
-      }
-      await ref.read(libraryProvider.notifier).rescan();
       messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            result.embedded
-                ? 'Cover art embedded into MP3.'
-                : 'Cover art saved alongside track.',
-          ),
-        ),
+        SnackBar(content: Text(res.message ?? (res.found ? 'Lyrics saved.' : 'No lyrics found.'))),
       );
     } catch (_) {
       messenger.showSnackBar(
-        const SnackBar(content: Text('Could not fetch cover art right now.')),
+        const SnackBar(content: Text('Could not fetch lyrics right now.')),
       );
-    } finally {
-      if (tempFile != null && await tempFile.exists()) {
-        try {
-          await tempFile.delete();
-        } catch (_) {}
-      }
     }
   }
+}
+
+Future<void> fetchCoverArtForTrack(
+  WidgetRef ref,
+  ScaffoldMessengerState messenger,
+  LocalTrack track,
+) async {
+  messenger.showSnackBar(
+    SnackBar(content: Text('Searching cover art for "${track.title}"...')),
+  );
+  File? tempFile;
+  try {
+    final coverArt = ref.read(coverArtServiceProvider);
+    final url = await coverArt.searchCoverArtUrl(
+      title: track.title,
+      artist: track.artist,
+    );
+    if (url == null) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('No matching cover art found.')),
+      );
+      return;
+    }
+    final tempDir = await getTemporaryDirectory();
+    final tempPath = p.join(
+      tempDir.path,
+      'cover_fetch_${DateTime.now().millisecondsSinceEpoch}.jpg',
+    );
+    tempFile = File(tempPath);
+    final downloaded = await coverArt.downloadImage(
+      url: url,
+      targetPath: tempPath,
+    );
+    if (downloaded == null) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Failed to download cover image.')),
+      );
+      return;
+    }
+    final result = await ref.read(mediaStoreServiceProvider).embedArtwork(
+          audioPath: track.filePath,
+          imagePath: downloaded,
+          saveSidecarOnFallback: true,
+        );
+    if (result.artworkPath != null) {
+      await FileImage(File(result.artworkPath!)).evict();
+    }
+    await ref.read(libraryProvider.notifier).rescan();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          result.embedded
+              ? 'Cover art embedded into MP3.'
+              : 'Cover art saved alongside track.',
+        ),
+      ),
+    );
+  } catch (_) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Could not fetch cover art right now.')),
+    );
+  } finally {
+    if (tempFile != null && await tempFile.exists()) {
+      try {
+        await tempFile.delete();
+      } catch (_) {}
+    }
+  }
+}
+
+Future<bool> showEditTagsDialog(
+  BuildContext context,
+  WidgetRef ref,
+  LocalTrack track,
+) async {
+  final titleCtrl = TextEditingController(text: track.title);
+  final artistCtrl = TextEditingController(text: track.artist);
+  final albumCtrl = TextEditingController(text: track.album);
+  final genreCtrl = TextEditingController(text: track.genre ?? '');
+
+  final saved = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Edit track tags'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: titleCtrl,
+              decoration: InputDecoration(
+                labelText: 'Title',
+                suffixIcon: IconButton(
+                  tooltip: 'Clean video tags',
+                  icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+                  onPressed: () {
+                    final cleaned = CoverArtService.cleanSearchTitle(titleCtrl.text);
+                    if (cleaned.isNotEmpty) {
+                      titleCtrl.text = cleaned;
+                    }
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: artistCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Artist',
+                hintText: 'Use commas or & for multiple artists',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: albumCtrl,
+              decoration: const InputDecoration(labelText: 'Album'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: genreCtrl,
+              decoration: const InputDecoration(labelText: 'Genre (optional)'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Save'),
+        ),
+      ],
+    ),
+  );
+
+  final newTitle = titleCtrl.text.trim();
+  final newArtist = artistCtrl.text.trim();
+  final newAlbum = albumCtrl.text.trim();
+  final newGenre = genreCtrl.text.trim();
+  titleCtrl.dispose();
+  artistCtrl.dispose();
+  albumCtrl.dispose();
+  genreCtrl.dispose();
+
+  if (saved != true || newTitle.isEmpty) return false;
+
+  final safeArtist = newArtist.isNotEmpty ? newArtist : 'Unknown Artist';
+  final safeAlbum = newAlbum.isNotEmpty ? newAlbum : track.folderName;
+  final messenger = ScaffoldMessenger.of(context);
+
+  final result = await ref.read(mediaStoreServiceProvider).updateTrackTags(
+        audioPath: track.filePath,
+        title: newTitle,
+        artist: safeArtist,
+        album: safeAlbum,
+        genre: newGenre.isEmpty ? null : newGenre,
+      );
+
+  if (result.embedded) {
+    // Keep SQLite override in sync as clean truth only if file write didn't cover genre or failed.
+    await ref.read(databaseServiceProvider).removeTrackTagOverride(track.filePath);
+  } else {
+    await ref.read(databaseServiceProvider).saveTrackTagOverride(
+          filePath: track.filePath,
+          title: newTitle,
+          artist: safeArtist,
+          album: safeAlbum,
+          genre: newGenre.isEmpty ? null : newGenre,
+        );
+  }
+
+  await ref.read(libraryProvider.notifier).rescan();
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text(
+        result.embedded
+            ? 'Tags written into MP3 file.'
+            : 'Tags updated in Localtify library.',
+      ),
+    ),
+  );
+  return true;
 }

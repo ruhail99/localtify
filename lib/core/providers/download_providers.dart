@@ -84,36 +84,161 @@ final catalogSearchProvider =
 );
 
 class DownloadsNotifier extends Notifier<List<DownloadTask>> {
+  final List<String> _pendingIds = [];
+  final Set<String> _cancelledIds = {};
+  bool _pumpRunning = false;
+  int _batchTotal = 0;
+  int _batchDone = 0;
+  int _batchFailed = 0;
+  int _batchCancelled = 0;
+  String? _lastCompletedTitle;
+  String? _lastErrorMessage;
+
   @override
   List<DownloadTask> build() => const [];
 
   Future<void> enqueue(RemoteTrack track, {bool? playWhileDownloading}) async {
-    final taskId = '${track.id}_${DateTime.now().millisecondsSinceEpoch}';
+    await enqueueAll([track], playWhileDownloading: playWhileDownloading);
+  }
 
-    final initial = DownloadTask(
-      id: taskId,
-      track: track,
-      status: DownloadStatus.downloading,
-      statusMessage: 'Starting yt-dlp...',
-    );
-    state = [initial, ...state];
-
+  Future<void> enqueueAll(
+    List<RemoteTrack> tracks, {
+    bool? playWhileDownloading,
+  }) async {
+    if (tracks.isEmpty) return;
     final settings = ref.read(settingsProvider);
-    final shouldStreamNow =
-        (playWhileDownloading ?? settings.playWhileDownloading) &&
-            isDirectAudioUrl(track.audioUrl);
-    if (shouldStreamNow) {
-      // Stream immediately when the URL points directly to a playable audio file.
-      ref.read(audioHandlerProvider).playPreview(track).catchError((_) {});
+    final baseTs = DateTime.now().millisecondsSinceEpoch;
+    final newTasks = <DownloadTask>[];
+
+    for (var i = 0; i < tracks.length; i++) {
+      final track = tracks[i];
+      final taskId = '${track.id}_${baseTs}_$i';
+      newTasks.add(
+        DownloadTask(
+          id: taskId,
+          track: track,
+          status: DownloadStatus.queued,
+          statusMessage: 'Queued',
+        ),
+      );
+      _pendingIds.add(taskId);
     }
 
-    final autoLyrics = settings.autoDownloadLyrics;
+    if (!_pumpRunning) {
+      _batchTotal = newTasks.length;
+      _batchDone = 0;
+      _batchFailed = 0;
+      _batchCancelled = 0;
+      _lastCompletedTitle = null;
+      _lastErrorMessage = null;
+    } else {
+      _batchTotal += newTasks.length;
+    }
+
+    state = [...newTasks.reversed, ...state];
+
+    if (tracks.length == 1) {
+      final first = tracks.first;
+      final shouldStreamNow =
+          (playWhileDownloading ?? settings.playWhileDownloading) &&
+              isDirectAudioUrl(first.audioUrl);
+      if (shouldStreamNow) {
+        ref.read(audioHandlerProvider).playPreview(first).catchError((_) {});
+      }
+    }
+
+    _pumpQueue();
+  }
+
+  Future<void> retry(DownloadTask task) async {
+    await enqueue(task.track, playWhileDownloading: false);
+  }
+
+  Future<void> _pumpQueue() async {
+    if (_pumpRunning) return;
+    _pumpRunning = true;
+    try {
+      while (_pendingIds.isNotEmpty) {
+        final taskId = _pendingIds.removeAt(0);
+        if (_cancelledIds.remove(taskId)) {
+          _batchCancelled++;
+          _update(
+            taskId,
+            (t) => t.copyWith(
+              status: DownloadStatus.cancelled,
+              etaSeconds: -1,
+              errorMessage: 'Cancelled',
+            ),
+          );
+          continue;
+        }
+        final task = state.where((t) => t.id == taskId).firstOrNull;
+        if (task == null || task.status == DownloadStatus.cancelled) continue;
+        final currentIndex = _batchDone + _batchFailed + _batchCancelled + 1;
+        await _runTask(task, currentIndex: currentIndex, total: _batchTotal);
+      }
+
+      final ytDlp = ref.read(ytDlpServiceProvider);
+      if (_batchDone == 0 && _batchFailed == 0) {
+        await ytDlp.clearDownloadProgressNotification();
+      } else if (_batchTotal <= 1) {
+        if (_batchFailed > 0) {
+          await ytDlp.showDownloadFinishedNotification(
+            title: 'Download failed',
+            message: _lastErrorMessage ?? 'Could not download audio.',
+            isError: true,
+          );
+        } else {
+          await ytDlp.showDownloadFinishedNotification(
+            title: _lastCompletedTitle ?? 'Download complete',
+            message: 'Saved to Music/Localtify/',
+          );
+        }
+      } else {
+        final summary = _batchFailed > 0
+            ? 'Saved $_batchDone of $_batchTotal ($_batchFailed failed).'
+            : 'Saved $_batchDone song${_batchDone == 1 ? '' : 's'} to Music/Localtify/.';
+        await ytDlp.showDownloadFinishedNotification(
+          title: 'Downloads complete',
+          message: summary,
+          isError: _batchDone == 0 && _batchFailed > 0,
+        );
+      }
+    } finally {
+      _pumpRunning = false;
+      _batchTotal = 0;
+      _batchDone = 0;
+      _batchFailed = 0;
+      _batchCancelled = 0;
+      _lastCompletedTitle = null;
+      _lastErrorMessage = null;
+    }
+  }
+
+  Future<void> _runTask(
+    DownloadTask task, {
+    required int currentIndex,
+    required int total,
+  }) async {
+    final taskId = task.id;
+    final autoLyrics = ref.read(settingsProvider).autoDownloadLyrics;
+    final notifTitle =
+        total > 1 ? '($currentIndex/$total) ${task.track.title}' : task.track.title;
+
+    _update(
+      taskId,
+      (t) => t.copyWith(
+        status: DownloadStatus.downloading,
+        statusMessage: 'Starting yt-dlp...',
+      ),
+    );
 
     try {
       final result = await ref.read(downloadServiceProvider).downloadTrack(
             taskId: taskId,
-            track: track,
+            track: task.track,
             autoDownloadLyrics: autoLyrics,
+            notificationTitle: notifTitle,
             onProgress: (progress, etaSeconds, line) {
               final trimmedLine = line.trim();
               _update(
@@ -141,6 +266,8 @@ class DownloadsNotifier extends Notifier<List<DownloadTask>> {
             },
           );
 
+      _batchDone++;
+      _lastCompletedTitle = result.resolvedTrack.title;
       _update(
         taskId,
         (t) => t.copyWith(
@@ -154,6 +281,7 @@ class DownloadsNotifier extends Notifier<List<DownloadTask>> {
       );
       await ref.read(libraryProvider.notifier).rescan();
     } on YtDlpCancelledException {
+      _batchCancelled++;
       _update(
         taskId,
         (t) => t.copyWith(
@@ -163,18 +291,37 @@ class DownloadsNotifier extends Notifier<List<DownloadTask>> {
         ),
       );
     } catch (e) {
+      final errText = e.toString().replaceFirst('FormatException: ', '');
+      _batchFailed++;
+      _lastErrorMessage = errText;
       _update(
         taskId,
         (t) => t.copyWith(
           status: DownloadStatus.failed,
           etaSeconds: -1,
-          errorMessage: e.toString().replaceFirst('FormatException: ', ''),
+          errorMessage: errText,
         ),
       );
+    } finally {
+      _cancelledIds.remove(taskId);
     }
   }
 
   void cancel(String taskId) {
+    final removedQueued = _pendingIds.remove(taskId);
+    if (removedQueued) {
+      _cancelledIds.remove(taskId);
+      _update(
+        taskId,
+        (t) => t.copyWith(
+          status: DownloadStatus.cancelled,
+          etaSeconds: -1,
+          errorMessage: 'Cancelled',
+        ),
+      );
+      return;
+    }
+    _cancelledIds.add(taskId);
     ref.read(downloadServiceProvider).cancel(taskId);
   }
 
@@ -200,31 +347,4 @@ class DownloadsNotifier extends Notifier<List<DownloadTask>> {
 final downloadsProvider =
     NotifierProvider<DownloadsNotifier, List<DownloadTask>>(
   DownloadsNotifier.new,
-);
-
-class RssFeedsNotifier extends AsyncNotifier<List<RssFeedSource>> {
-  @override
-  Future<List<RssFeedSource>> build() {
-    return ref.read(databaseServiceProvider).loadRssFeeds();
-  }
-
-  Future<void> addFeed(String url) async {
-    final parsed = await ref.read(catalogServiceProvider).fetchRssFeed(url);
-    await ref.read(databaseServiceProvider).upsertRssFeed(
-          title: parsed.title,
-          url: url,
-          artworkUrl: parsed.artworkUrl,
-        );
-    ref.invalidateSelf();
-  }
-
-  Future<void> removeFeed(int id) async {
-    await ref.read(databaseServiceProvider).deleteRssFeed(id);
-    ref.invalidateSelf();
-  }
-}
-
-final rssFeedsProvider =
-    AsyncNotifierProvider<RssFeedsNotifier, List<RssFeedSource>>(
-  RssFeedsNotifier.new,
 );

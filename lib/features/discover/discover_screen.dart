@@ -27,16 +27,24 @@ class DiscoverScreen extends ConsumerStatefulWidget {
 
 class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 4, vsync: this);
+  late final TabController _tabs = TabController(length: 3, vsync: this);
   final _directUrlCtrl = TextEditingController();
   final _directTitleCtrl = TextEditingController();
   final _directArtistCtrl = TextEditingController();
-  final _rssUrlCtrl = TextEditingController();
+  bool _playlistMode = false;
+  bool _loadingPlaylist = false;
 
   @override
   void initState() {
     super.initState();
     _tabs.addListener(_handleTabChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final shared = ref.read(pendingSharedUrlProvider);
+      if (shared != null && shared.isNotEmpty) {
+        _consumeSharedUrl(shared);
+      }
+    });
   }
 
   @override
@@ -46,7 +54,6 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     _directUrlCtrl.dispose();
     _directTitleCtrl.dispose();
     _directArtistCtrl.dispose();
-    _rssUrlCtrl.dispose();
     super.dispose();
   }
 
@@ -74,8 +81,263 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
     );
   }
 
+  void _consumeSharedUrl(String url) {
+    ref.read(pendingSharedUrlProvider.notifier).clear();
+    _directUrlCtrl.text = url;
+    _directTitleCtrl.clear();
+    _directArtistCtrl.clear();
+    widget.onFullscreenChanged?.call(false);
+    _tabs.animateTo(1);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('Shared link ready in yt-dlp'),
+          action: SnackBarAction(
+            label: 'Download',
+            onPressed: _submitDirectOrPlaylist,
+          ),
+        ),
+      );
+  }
+
+  Future<void> _submitDirectOrPlaylist() async {
+    final url = _directUrlCtrl.text.trim();
+    if (!isValidHttpUrl(url)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a valid http:// or https:// URL')),
+      );
+      return;
+    }
+
+    if (_playlistMode) {
+      await _loadAndPickPlaylist(url);
+      return;
+    }
+
+    final uri = Uri.parse(url);
+    final fileSeg = uri.pathSegments.isNotEmpty ? uri.pathSegments.last : '';
+    final userTitle = _directTitleCtrl.text.trim();
+    final userArtist = _directArtistCtrl.text.trim();
+    final fallbackTitle = isDirectAudioUrl(url)
+        ? fileSeg.replaceAll(RegExp(r'\.[^.]+$'), '')
+        : uri.host;
+    final ext = extensionOfFile(fileSeg);
+    final track = RemoteTrack(
+      id: url.hashCode.abs().toString(),
+      title: userTitle.isNotEmpty
+          ? userTitle
+          : (fallbackTitle.isEmpty ? 'Downloaded Track' : fallbackTitle),
+      artist: userArtist.isNotEmpty ? userArtist : uri.host,
+      album: 'yt-dlp Downloads',
+      audioUrl: url,
+      format: supportedAudioExtensions.contains(ext) ? ext.toUpperCase() : 'MP3',
+      sourceLabel: uri.host,
+      preferExtractedMetadata: userTitle.isEmpty && userArtist.isEmpty,
+    );
+    ref.read(downloadsProvider.notifier).enqueue(track);
+    _directUrlCtrl.clear();
+    _directTitleCtrl.clear();
+    _directArtistCtrl.clear();
+    _tabs.animateTo(2);
+  }
+
+  Future<void> _loadAndPickPlaylist(String url) async {
+    if (_loadingPlaylist) return;
+    setState(() => _loadingPlaylist = true);
+    try {
+      final playlist =
+          await ref.read(ytDlpServiceProvider).extractPlaylist(url: url);
+      if (!mounted) return;
+      if (playlist.entries.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No playable items found in playlist.')),
+        );
+        return;
+      }
+
+      final selected = Set<int>.from(
+        List<int>.generate(playlist.entries.length, (i) => i),
+      );
+      final confirmed = await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final accent = ref.read(settingsProvider).accent.color;
+            return FractionallySizedBox(
+              heightFactor: 0.82,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 12, 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                playlist.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                '${playlist.entries.length} tracks${playlist.truncated ? ' (capped at 100)' : ''}',
+                                style: const TextStyle(
+                                  color: kTextSecondary,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            setSheetState(() {
+                              if (selected.length == playlist.entries.length) {
+                                selected.clear();
+                              } else {
+                                selected.addAll(
+                                  List<int>.generate(
+                                    playlist.entries.length,
+                                    (i) => i,
+                                  ),
+                                );
+                              }
+                            });
+                          },
+                          child: Text(
+                            selected.length == playlist.entries.length
+                                ? 'None'
+                                : 'All',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: playlist.entries.length,
+                      itemBuilder: (_, i) {
+                        final entry = playlist.entries[i];
+                        return CheckboxListTile(
+                          dense: true,
+                          value: selected.contains(i),
+                          activeColor: accent,
+                          onChanged: (checked) {
+                            setSheetState(() {
+                              if (checked == true) {
+                                selected.add(i);
+                              } else {
+                                selected.remove(i);
+                              }
+                            });
+                          },
+                          title: Text(
+                            entry.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            [
+                              if (entry.artist.isNotEmpty) entry.artist,
+                              if (entry.durationMs > 0)
+                                formatDuration(
+                                  Duration(milliseconds: entry.durationMs),
+                                ),
+                            ].join(' • '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: kTextSecondary,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  SafeArea(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: selected.isEmpty
+                              ? null
+                              : () => Navigator.pop(ctx, true),
+                          icon: const Icon(Icons.download_rounded),
+                          label: Text(
+                            'Queue ${selected.length} track${selected.length == 1 ? '' : 's'}',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      );
+
+      if (confirmed != true || selected.isEmpty || !mounted) return;
+      final indices = selected.toList()..sort();
+      final tracks = [
+        for (final i in indices)
+          RemoteTrack(
+            id: playlist.entries[i].url.hashCode.abs().toString(),
+            title: playlist.entries[i].title,
+            artist: playlist.entries[i].artist.isNotEmpty
+                ? playlist.entries[i].artist
+                : Uri.parse(url).host,
+            album: playlist.title,
+            audioUrl: playlist.entries[i].url,
+            durationMs: playlist.entries[i].durationMs,
+            artworkUrl: playlist.entries[i].thumbnailUrl,
+            format: 'MP3',
+            sourceLabel: playlist.title,
+            preferExtractedMetadata: true,
+          ),
+      ];
+      ref
+          .read(downloadsProvider.notifier)
+          .enqueueAll(tracks, playWhileDownloading: false);
+      _directUrlCtrl.clear();
+      _directTitleCtrl.clear();
+      _directArtistCtrl.clear();
+      _tabs.animateTo(2);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Playlist error: ${e.toString().replaceFirst('FormatException: ', '')}',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _loadingPlaylist = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<String?>(pendingSharedUrlProvider, (_, next) {
+      if (next != null && next.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _consumeSharedUrl(next);
+        });
+      }
+    });
     final settings = ref.watch(settingsProvider);
     final downloads = ref.watch(downloadsProvider);
     final activeCount = downloads
@@ -149,7 +411,6 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
                         tabs: [
                           Tab(text: host),
                           const Tab(text: 'yt-dlp'),
-                          const Tab(text: 'RSS'),
                           Tab(
                             text: activeCount > 0
                                 ? 'Queue ($activeCount)'
@@ -173,7 +434,6 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
                   onChromeHiddenChanged: _setBrowserFullscreen,
                 ),
                 _buildDirectUrlTab(settings.accent.color),
-                _buildRssTab(settings.accent.color),
                 _buildDownloadsQueueTab(settings.accent.color, downloads),
               ],
             ),
@@ -230,177 +490,75 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
             ),
           ),
           const SizedBox(height: 12),
-          TextField(
-            controller: _directTitleCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Title (optional)',
-              hintText: 'Auto-detected by yt-dlp if empty',
+          if (!_playlistMode) ...[
+            TextField(
+              controller: _directTitleCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Title (optional)',
+                hintText: 'Auto-detected by yt-dlp if empty',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _directArtistCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Artist (optional)',
+                hintText: 'Auto-detected by yt-dlp if empty',
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          Container(
+            decoration: BoxDecoration(
+              color: kSurfaceElevated,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: SwitchListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+              secondary: const Icon(Icons.playlist_add_check_rounded, size: 22),
+              title: const Text(
+                'Download full playlist / album',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Inspect playlist URL and pick tracks to queue',
+                style: TextStyle(fontSize: 11.5, color: kTextSecondary),
+              ),
+              value: _playlistMode,
+              onChanged: (v) => setState(() => _playlistMode = v),
             ),
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _directArtistCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Artist (optional)',
-              hintText: 'Auto-detected by yt-dlp if empty',
-            ),
-          ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              icon: const Icon(Icons.download_rounded),
-              label: const Text('Download with yt-dlp'),
-              onPressed: () {
-                final url = _directUrlCtrl.text.trim();
-                if (!isValidHttpUrl(url)) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Enter a valid http:// or https:// URL'),
+              icon: _loadingPlaylist
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.black,
+                      ),
+                    )
+                  : Icon(
+                      _playlistMode
+                          ? Icons.playlist_play_rounded
+                          : Icons.download_rounded,
                     ),
-                  );
-                  return;
-                }
-                final uri = Uri.parse(url);
-                final fileSeg = uri.pathSegments.isNotEmpty
-                    ? uri.pathSegments.last
-                    : '';
-                final userTitle = _directTitleCtrl.text.trim();
-                final userArtist = _directArtistCtrl.text.trim();
-                final fallbackTitle = isDirectAudioUrl(url)
-                    ? fileSeg.replaceAll(RegExp(r'\.[^.]+$'), '')
-                    : uri.host;
-                final ext = extensionOfFile(fileSeg);
-                final track = RemoteTrack(
-                  id: url.hashCode.abs().toString(),
-                  title: userTitle.isNotEmpty
-                      ? userTitle
-                      : (fallbackTitle.isEmpty ? 'Downloaded Track' : fallbackTitle),
-                  artist: userArtist.isNotEmpty ? userArtist : uri.host,
-                  album: 'yt-dlp Downloads',
-                  audioUrl: url,
-                  format: supportedAudioExtensions.contains(ext)
-                      ? ext.toUpperCase()
-                      : 'MP3',
-                  sourceLabel: uri.host,
-                  preferExtractedMetadata: userTitle.isEmpty && userArtist.isEmpty,
-                );
-                ref.read(downloadsProvider.notifier).enqueue(track);
-                _directUrlCtrl.clear();
-                _directTitleCtrl.clear();
-                _directArtistCtrl.clear();
-                _tabs.animateTo(3);
-              },
+              label: Text(
+                _loadingPlaylist
+                    ? 'Reading playlist...'
+                    : _playlistMode
+                        ? 'Load playlist & pick tracks'
+                        : 'Download with yt-dlp',
+              ),
+              onPressed: _loadingPlaylist ? null : _submitDirectOrPlaylist,
             ),
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildRssTab(Color accent) {
-    final feedsAsync = ref.watch(rssFeedsProvider);
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _rssUrlCtrl,
-                  keyboardType: TextInputType.url,
-                  decoration: const InputDecoration(
-                    hintText: 'https://example.com/feed.xml',
-                    prefixIcon: Icon(Icons.rss_feed_rounded),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-                ),
-                onPressed: () async {
-                  final url = _rssUrlCtrl.text.trim();
-                  if (!isValidHttpUrl(url)) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Enter a valid RSS feed URL')),
-                    );
-                    return;
-                  }
-                  try {
-                    await ref.read(rssFeedsProvider.notifier).addFeed(url);
-                    _rssUrlCtrl.clear();
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('RSS feed added')),
-                      );
-                    }
-                  } catch (e) {
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Failed to add RSS feed: $e')),
-                      );
-                    }
-                  }
-                },
-                child: const Text('Add'),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: feedsAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Center(child: Text('Error: $e')),
-            data: (feeds) {
-              if (feeds.isEmpty) {
-                return const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(28),
-                    child: Text(
-                      'Add any podcast or audio RSS XML feed to browse and download episodes straight into Music/Localtify/.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: kTextSecondary),
-                    ),
-                  ),
-                );
-              }
-              return ListView.builder(
-                padding: EdgeInsets.only(
-                  bottom: MediaQuery.paddingOf(context).bottom + 24,
-                ),
-                itemCount: feeds.length,
-                itemBuilder: (_, i) {
-                  final feed = feeds[i];
-                  return ListTile(
-                    leading: ArtworkImage(
-                      networkUrl: feed.artworkUrl,
-                      size: 48,
-                      fallbackIcon: Icons.rss_feed_rounded,
-                      seed: feed.title,
-                    ),
-                    title: Text(feed.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    subtitle: Text(feed.url, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.delete_outline_rounded),
-                      onPressed: () =>
-                          ref.read(rssFeedsProvider.notifier).removeFeed(feed.id),
-                    ),
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (_) => _RssEpisodesScreen(feed: feed),
-                      ),
-                    ),
-                  );
-                },
-              );
-            },
-          ),
-        ),
-      ],
     );
   }
 
@@ -496,122 +654,26 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen>
                         onPressed: () =>
                             ref.read(downloadsProvider.notifier).cancel(task.id),
                       )
-                    : Icon(
-                        task.status == DownloadStatus.completed
-                            ? Icons.check_circle_rounded
-                            : task.status == DownloadStatus.cancelled
-                                ? Icons.cancel_outlined
-                                : Icons.error_outline_rounded,
-                        color: task.status == DownloadStatus.completed
-                            ? accent
-                            : task.status == DownloadStatus.cancelled
-                                ? kTextMuted
-                                : Colors.redAccent,
-                      ),
+                    : (task.status == DownloadStatus.failed ||
+                            task.status == DownloadStatus.cancelled)
+                        ? IconButton(
+                            tooltip: 'Retry download',
+                            icon: const Icon(
+                              Icons.refresh_rounded,
+                              color: Colors.redAccent,
+                            ),
+                            onPressed: () =>
+                                ref.read(downloadsProvider.notifier).retry(task),
+                          )
+                        : Icon(
+                            Icons.check_circle_rounded,
+                            color: accent,
+                          ),
               );
             },
           ),
         ),
       ],
-    );
-  }
-}
-
-class _RemoteTrackTile extends StatelessWidget {
-  final RemoteTrack track;
-  final VoidCallback onPreview;
-  final VoidCallback onDownload;
-
-  const _RemoteTrackTile({
-    required this.track,
-    required this.onPreview,
-    required this.onDownload,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final badges = [
-      track.format,
-      if (track.bitrateKbps > 0) '${track.bitrateKbps} kbps',
-      if (track.durationMs > 0) formatDuration(track.duration),
-      if (track.fileSizeBytes > 0) formatBytes(track.fileSizeBytes),
-    ].join(' • ');
-
-    return ListTile(
-      leading: ArtworkImage(
-        networkUrl: track.artworkUrl,
-        size: 50,
-        seed: track.title + track.artist,
-      ),
-      title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(
-        '${track.artist}\n$badges',
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 12, color: kTextSecondary),
-      ),
-      isThreeLine: true,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IconButton(
-            tooltip: 'Preview stream',
-            icon: const Icon(Icons.play_circle_outline_rounded),
-            onPressed: onPreview,
-          ),
-          IconButton(
-            tooltip: 'Play & download to Music/Localtify/',
-            icon: const Icon(Icons.download_rounded),
-            onPressed: onDownload,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _RssEpisodesScreen extends ConsumerWidget {
-  final RssFeedSource feed;
-  const _RssEpisodesScreen({required this.feed});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return Scaffold(
-      appBar: AppBar(title: Text(feed.title)),
-      body: FutureBuilder(
-        future: ref.read(catalogServiceProvider).fetchRssFeed(feed.url),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          if (snapshot.hasError) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text('Error loading feed: ${snapshot.error}'),
-              ),
-            );
-          }
-          final episodes = snapshot.data?.episodes ?? const <RemoteTrack>[];
-          if (episodes.isEmpty) {
-            return const Center(child: Text('No audio episodes in this feed.'));
-          }
-          return ListView.builder(
-            itemCount: episodes.length,
-            itemBuilder: (_, i) => _RemoteTrackTile(
-              track: episodes[i],
-              onPreview: () =>
-                  ref.read(audioHandlerProvider).playPreview(episodes[i]),
-              onDownload: () {
-                ref.read(downloadsProvider.notifier).enqueue(episodes[i]);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Downloading "${episodes[i].title}"')),
-                );
-              },
-            ),
-          );
-        },
-      ),
     );
   }
 }

@@ -19,15 +19,36 @@ class LibraryNotifier extends AsyncNotifier<List<LocalTrack>> {
     final extraFolders =
         scanConfig.$2.isEmpty ? const <String>[] : scanConfig.$2.split('|');
     await ref.read(mediaStoreServiceProvider).ensureMusicFolder();
-    final tracks = await ref.read(mediaStoreServiceProvider).scanTracks(
+    final scanned = await ref.read(mediaStoreServiceProvider).scanTracks(
           extraFolders: extraFolders,
           includeAllMusic: scanConfig.$1,
         );
+    final tracks = await _applyTagOverrides(scanned);
     final handler = ref.read(audioHandlerProvider);
     // Restore previous queue once library finishes initial scan.
     await handler.restoreSavedQueue(tracks);
     handler.syncTrackMetadata(tracks);
     return tracks;
+  }
+
+  Future<List<LocalTrack>> _applyTagOverrides(List<LocalTrack> tracks) async {
+    final overrides =
+        await ref.read(databaseServiceProvider).loadTrackTagOverrides();
+    if (overrides.isEmpty) return tracks;
+    return [
+      for (final t in tracks)
+        if (overrides[t.filePath] case final ov?)
+          t.copyWith(
+            title: ov.title.isNotEmpty ? ov.title : t.title,
+            artist: ov.artist.isNotEmpty ? ov.artist : t.artist,
+            album: ov.album.isNotEmpty ? ov.album : t.album,
+            genre: (ov.genre != null && ov.genre!.isNotEmpty)
+                ? ov.genre
+                : t.genre,
+          )
+        else
+          t,
+    ];
   }
 
   Future<void> rescan() async {
@@ -37,10 +58,11 @@ class LibraryNotifier extends AsyncNotifier<List<LocalTrack>> {
     state = const AsyncValue.loading();
     final next = await AsyncValue.guard(() async {
       await ref.read(mediaStoreServiceProvider).ensureMusicFolder();
-      return ref.read(mediaStoreServiceProvider).scanTracks(
+      final scanned = await ref.read(mediaStoreServiceProvider).scanTracks(
             extraFolders: settings.extraFolders,
             includeAllMusic: settings.includeAllDeviceMusic,
           );
+      return _applyTagOverrides(scanned);
     });
     state = next;
     final tracks = next.asData?.value;

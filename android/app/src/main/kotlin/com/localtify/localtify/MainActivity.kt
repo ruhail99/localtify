@@ -12,15 +12,32 @@ class MainActivity : AudioServiceActivity() {
     private val channelName = "com.localtify/media_store"
     private val ytDlpChannelName = "com.localtify/yt_dlp"
     private val ytDlpProgressChannelName = "com.localtify/yt_dlp_progress"
+    private val shareChannelName = "com.localtify/share"
     private lateinit var mediaStoreHelper: MediaStoreHelper
     private lateinit var ytDlpHelper: YtDlpHelper
+    private var shareChannel: MethodChannel? = null
+    private var pendingSharedUrl: String? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         mediaStoreHelper = MediaStoreHelper(applicationContext)
         ytDlpHelper = YtDlpHelper(applicationContext)
+        captureSharedUrl(intent, emitLive = false)
 
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        shareChannel = MethodChannel(messenger, shareChannelName).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getInitialSharedUrl" -> {
+                        val url = pendingSharedUrl
+                        pendingSharedUrl = null
+                        result.success(url)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
 
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "com.localtify/browser_view",
@@ -50,6 +67,16 @@ class MainActivity : AudioServiceActivity() {
                         ytDlpHelper.updateYtDlpAsync(channel, result)
                     }
 
+                    "extractPlaylist" -> {
+                        val url = call.argument<String>("url")
+                        val maxEntries = call.argument<Int>("maxEntries") ?: 100
+                        if (url.isNullOrBlank()) {
+                            result.error("INVALID_ARGS", "url is required", null)
+                        } else {
+                            ytDlpHelper.extractPlaylistEntriesAsync(url, maxEntries, result)
+                        }
+                    }
+
                     "downloadAudio" -> {
                         val url = call.argument<String>("url")
                         val taskId = call.argument<String>("taskId")
@@ -57,6 +84,7 @@ class MainActivity : AudioServiceActivity() {
                         val audioFormat = call.argument<String>("audioFormat") ?: "mp3"
                         val embedMetadata = call.argument<Boolean>("embedMetadata") ?: true
                         val embedThumbnail = call.argument<Boolean>("embedThumbnail") ?: true
+                        val displayTitle = call.argument<String>("displayTitle") ?: ""
                         if (url.isNullOrBlank() || taskId.isNullOrBlank() || outputDir.isNullOrBlank()) {
                             result.error(
                                 "INVALID_ARGS",
@@ -71,6 +99,7 @@ class MainActivity : AudioServiceActivity() {
                                 audioFormat,
                                 embedMetadata,
                                 embedThumbnail,
+                                displayTitle,
                                 result,
                             )
                         }
@@ -79,6 +108,24 @@ class MainActivity : AudioServiceActivity() {
                     "cancelDownload" -> {
                         val taskId = call.argument<String>("taskId") ?: ""
                         result.success(ytDlpHelper.cancelDownload(taskId))
+                    }
+
+                    "showDownloadFinishedNotification" -> {
+                        val title = call.argument<String>("title") ?: "Download finished"
+                        val message = call.argument<String>("message") ?: ""
+                        val isError = call.argument<Boolean>("isError") ?: false
+                        DownloadNotificationHelper.showFinished(
+                            applicationContext,
+                            title,
+                            message,
+                            isError,
+                        )
+                        result.success(true)
+                    }
+
+                    "clearDownloadProgressNotification" -> {
+                        DownloadNotificationHelper.clearProgress(applicationContext)
+                        result.success(true)
                     }
 
                     else -> result.notImplemented()
@@ -120,6 +167,26 @@ class MainActivity : AudioServiceActivity() {
                                 audioPath,
                                 imagePath,
                                 saveSidecarOnFallback,
+                                result,
+                            )
+                        }
+                    }
+
+                    "updateTrackTags" -> {
+                        val audioPath = call.argument<String>("audioPath")
+                        val title = call.argument<String>("title") ?: ""
+                        val artist = call.argument<String>("artist") ?: ""
+                        val album = call.argument<String>("album") ?: ""
+                        val genre = call.argument<String>("genre")
+                        if (audioPath.isNullOrBlank()) {
+                            result.error("INVALID_ARGS", "audioPath is required", null)
+                        } else {
+                            mediaStoreHelper.updateTrackTagsAsync(
+                                audioPath,
+                                title,
+                                artist,
+                                album,
+                                genre,
                                 result,
                             )
                         }
@@ -212,7 +279,32 @@ class MainActivity : AudioServiceActivity() {
             }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureSharedUrl(intent, emitLive = true)
+    }
+
+    private fun captureSharedUrl(intent: Intent?, emitLive: Boolean) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val type = intent.type ?: return
+        if (!type.startsWith("text/")) return
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        val url = extractFirstHttpUrl(sharedText) ?: return
+        if (emitLive && shareChannel != null) {
+            shareChannel?.invokeMethod("onSharedUrl", mapOf("url" to url))
+        } else {
+            pendingSharedUrl = url
+        }
+    }
+
+    private fun extractFirstHttpUrl(text: String): String? {
+        val match = Regex("""https?://\S+""", RegexOption.IGNORE_CASE).find(text) ?: return null
+        return match.value.trimEnd('.', ',', ';', ')', ']', '"', '\'', '>', '!')
+    }
+
     override fun onDestroy() {
+        shareChannel = null
         if (::mediaStoreHelper.isInitialized) {
             mediaStoreHelper.shutdown()
         }

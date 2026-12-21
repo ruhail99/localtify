@@ -14,6 +14,7 @@ import '../../widgets/artwork_image.dart';
 import '../../widgets/track_tile.dart';
 import '../../widgets/zip_backup_dialogs.dart';
 import '../settings/settings_screen.dart';
+import 'cleanup_screen.dart';
 import 'collection_detail_screen.dart';
 import 'playlist_detail_screen.dart';
 
@@ -44,96 +45,188 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final bottomPad = MediaQuery.paddingOf(context).bottom + 24;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Your Library'),
-        actions: [
-          IconButton(
-            tooltip: 'Import audio files',
-            icon: const Icon(Icons.note_add_outlined),
-            onPressed: () => _importAudioFiles(context),
-          ),
-          IconButton(
-            tooltip: 'Create playlist',
-            icon: const Icon(Icons.add_rounded),
-            onPressed: () => showCreatePlaylistDialog(context, ref),
-          ),
-          PopupMenuButton<String>(
-            onSelected: (value) {
-              if (value == 'export_zip') {
-                runExportZipFlow(context, ref);
-              } else if (value == 'import_zip') {
-                runImportZipFlow(context, ref);
-              } else if (value == 'import_m3u') {
-                _importM3uPlaylist(context);
-              } else if (value == 'settings') {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
-                );
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'export_zip',
-                child: ListTile(
-                  leading: Icon(Icons.archive_outlined),
-                  title: Text('Export all music to ZIP'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              PopupMenuItem(
-                value: 'import_zip',
-                child: ListTile(
-                  leading: Icon(Icons.unarchive_outlined),
-                  title: Text('Import music from ZIP'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              PopupMenuItem(
-                value: 'import_m3u',
-                child: ListTile(
-                  leading: Icon(Icons.playlist_play_rounded),
-                  title: Text('Import .m3u8 playlist'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              PopupMenuItem(
-                value: 'settings',
-                child: ListTile(
-                  leading: Icon(Icons.settings_outlined),
-                  title: Text('Settings & stats'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          // Filter chips
-          SizedBox(
-            height: 44,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              children: [
-                for (final f in _LibraryFilter.values)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(_labelFor(f)),
-                      selected: _filter == f,
-                      selectedColor: accent,
-                      onSelected: (_) => setState(() => _filter = f),
+      backgroundColor: kBackground,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            // Spotify-style avatar + bold header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 6, 10),
+              child: Row(
+                children: [
+                  GestureDetector(
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const SettingsScreen(),
+                      ),
+                    ),
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.graphic_eq_rounded,
+                        color: Colors.black,
+                        size: 20,
+                      ),
                     ),
                   ),
-              ],
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'Your Library',
+                      style: TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.5,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Cleanup & duplicates',
+                    icon: const Icon(Icons.cleaning_services_outlined, size: 22),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const CleanupScreen(),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Create playlist',
+                    icon: const Icon(Icons.add_rounded, size: 26),
+                    onPressed: () => showCreatePlaylistDialog(context, ref),
+                  ),
+                  PopupMenuButton<String>(
+                    onSelected: (value) {
+                      if (value == 'import_audio') {
+                        _importAudioFiles(context);
+                      } else if (value == 'cleanup') {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (_) => const CleanupScreen(),
+                          ),
+                        );
+                      } else if (value == 'export_zip') {
+                        runExportZipFlow(context, ref);
+                      } else if (value == 'import_zip') {
+                        runImportZipFlow(context, ref);
+                      } else if (value == 'import_m3u') {
+                        _importM3uPlaylist(context);
+                      } else if (value == 'settings') {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (_) => const SettingsScreen(),
+                          ),
+                        );
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'import_audio',
+                        child: ListTile(
+                          leading: Icon(Icons.note_add_outlined),
+                          title: Text('Import audio files'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'cleanup',
+                        child: ListTile(
+                          leading: Icon(Icons.cleaning_services_outlined),
+                          title: Text('Cleanup & duplicates'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'export_zip',
+                        child: ListTile(
+                          leading: Icon(Icons.archive_outlined),
+                          title: Text('Export all music to ZIP'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'import_zip',
+                        child: ListTile(
+                          leading: Icon(Icons.unarchive_outlined),
+                          title: Text('Import music from ZIP'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'import_m3u',
+                        child: ListTile(
+                          leading: Icon(Icons.playlist_play_rounded),
+                          title: Text('Import .m3u8 playlist'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'settings',
+                        child: ListTile(
+                          leading: Icon(Icons.settings_outlined),
+                          title: Text('Settings & stats'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          // Sort + folder path banner
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 8, 6),
+            // Spotify-style rounded filter pills
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                children: [
+                  for (final f in _LibraryFilter.values)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Material(
+                        color: _filter == f ? accent : kSurfaceElevated,
+                        borderRadius: BorderRadius.circular(18),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(18),
+                          onTap: () => setState(() => _filter = f),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 15,
+                              vertical: 7,
+                            ),
+                            child: Center(
+                              child: Text(
+                                _labelFor(f),
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: _filter == f
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: _filter == f
+                                      ? Colors.black
+                                      : kTextPrimary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            // Sort + folder path banner
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 4),
             child: Row(
               children: [
                 Expanded(
@@ -319,6 +412,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             },
           ),
         ],
+        ),
       ),
     );
   }
