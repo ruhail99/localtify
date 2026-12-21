@@ -38,3 +38,8 @@ flutter build apk --release --target-platform android-arm,android-arm64
 
 ## Disclaimer
 Localtify is intended for managing and playing audio you own or have permission to download. Please respect copyright laws and the terms of service of any website you use.
+
+## License
+Copyright © 2026 Saiyed Ruhail Ali.
+
+Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) for the full text. This matches the GPL-3.0 license of the bundled [`youtubedl-android`](https://github.com/junkfood02/youtubedl-android) library.
