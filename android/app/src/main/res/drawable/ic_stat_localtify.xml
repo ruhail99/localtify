@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Monochrome white Localtify soundwave bars for status bar and Origin Island -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,44a4.5,4.5 0 0,1 9,0v20a4.5,4.5 0 0,1 -9,0z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M37,32a4.5,4.5 0 0,1 9,0v44a4.5,4.5 0 0,1 -9,0z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M49.5,22a4.5,4.5 0 0,1 9,0v64a4.5,4.5 0 0,1 -9,0z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M62,34a4.5,4.5 0 0,1 9,0v40a4.5,4.5 0 0,1 -9,0z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M75,45a4.5,4.5 0 0,1 9,0v18a4.5,4.5 0 0,1 -9,0z" />
+</vector>
