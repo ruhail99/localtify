@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 
 import '../../core/models/remote_track.dart';
@@ -51,12 +52,16 @@ class LocaltifyAudioHandler extends BaseAudioHandler
 
   void Function(String filePath)? onTrackStarted;
 
+  static const MethodChannel _lifecycleChannel =
+      MethodChannel('com.localtify/lifecycle');
+
   Timer? _sleepTimer;
   Timer? _saveTimer;
   String? _lastCountedPath;
   DateTime? _lastListenTick;
   bool _allowIdleState = false;
   bool _handlingCompletion = false;
+  bool _stopping = false;
   StreamSubscription<int?>? _indexSub;
   StreamSubscription<PlaybackEvent>? _eventSub;
   StreamSubscription<PlayerState>? _stateSub;
@@ -73,7 +78,15 @@ class LocaltifyAudioHandler extends BaseAudioHandler
       ],
     );
     player = AudioPlayer(audioPipeline: pipeline);
+    _lifecycleChannel.setMethodCallHandler(_handleLifecycleCall);
     _wireStreams();
+  }
+
+  Future<dynamic> _handleLifecycleCall(MethodCall call) async {
+    if (call.method == 'onTaskRemoved') {
+      await onTaskRemoved();
+    }
+    return null;
   }
 
   List<LocalTrack> get queueTracks => List.unmodifiable(_queueTracks);
@@ -173,18 +186,22 @@ class LocaltifyAudioHandler extends BaseAudioHandler
     _saveTimer = Timer(const Duration(seconds: 2), _persistPlaybackState);
   }
 
-  Future<void> _persistPlaybackState() async {
-    if (previewTrackNotifier.value != null || _queueTracks.isEmpty) return;
+  SavedPlaybackState? _snapshotPlaybackState() {
+    if (previewTrackNotifier.value != null || _queueTracks.isEmpty) return null;
     final idx = player.currentIndex ?? 0;
-    await db.savePlaybackState(
-      SavedPlaybackState(
-        queuePaths: _queueTracks.map((t) => t.filePath).toList(),
-        currentIndex: idx.clamp(0, _queueTracks.length - 1),
-        positionMs: player.position.inMilliseconds,
-        shuffleEnabled: player.shuffleModeEnabled,
-        repeatMode: player.loopMode.index,
-      ),
+    return SavedPlaybackState(
+      queuePaths: _queueTracks.map((t) => t.filePath).toList(),
+      currentIndex: idx.clamp(0, _queueTracks.length - 1),
+      positionMs: player.position.inMilliseconds,
+      shuffleEnabled: player.shuffleModeEnabled,
+      repeatMode: player.loopMode.index,
     );
+  }
+
+  Future<void> _persistPlaybackState([SavedPlaybackState? snapshot]) async {
+    final state = snapshot ?? _snapshotPlaybackState();
+    if (state == null) return;
+    await db.savePlaybackState(state);
   }
 
   Future<void> restoreSavedQueue(List<LocalTrack> libraryTracks) async {
@@ -265,6 +282,7 @@ class LocaltifyAudioHandler extends BaseAudioHandler
     if (tracks.isEmpty) return;
     _allowIdleState = false;
     _handlingCompletion = false;
+    _stopping = false;
     previewTrackNotifier.value = null;
     _lastCountedPath = null;
     final safeIdx = initialIndex.clamp(0, tracks.length - 1);
@@ -286,7 +304,11 @@ class LocaltifyAudioHandler extends BaseAudioHandler
     if (shuffle) {
       await player.shuffle();
     }
-    await player.play();
+    unawaited(
+      player.play().catchError((Object e) {
+        debugPrint('[LocaltifyAudio] playQueue play error: $e');
+      }),
+    );
     _broadcastState(player.playbackEvent);
     _scheduleSaveState();
   }
@@ -295,6 +317,7 @@ class LocaltifyAudioHandler extends BaseAudioHandler
     _flushListenTime();
     _allowIdleState = false;
     _handlingCompletion = false;
+    _stopping = false;
     _lastCountedPath = null;
     previewTrackNotifier.value = remote;
     final item = MediaItem(
@@ -311,7 +334,11 @@ class LocaltifyAudioHandler extends BaseAudioHandler
       initialIndex: 0,
       initialPosition: Duration.zero,
     );
-    await player.play();
+    unawaited(
+      player.play().catchError((Object e) {
+        debugPrint('[LocaltifyAudio] playPreview play error: $e');
+      }),
+    );
     _broadcastState(player.playbackEvent);
   }
 
@@ -383,6 +410,7 @@ class LocaltifyAudioHandler extends BaseAudioHandler
     if (index < 0 || index >= _queueTracks.length) return;
     _allowIdleState = false;
     _handlingCompletion = false;
+    _stopping = false;
     final wasPreview = previewTrackNotifier.value != null;
     previewTrackNotifier.value = null;
     final target = _queueTracks[index];
@@ -398,7 +426,11 @@ class LocaltifyAudioHandler extends BaseAudioHandler
       await player.seek(Duration.zero, index: index);
     }
     if (!player.playing) {
-      await player.play();
+      unawaited(
+        player.play().catchError((Object e) {
+          debugPrint('[LocaltifyAudio] skipToQueueIndex play error: $e');
+        }),
+      );
     }
     _broadcastState(player.playbackEvent);
   }
@@ -498,40 +530,88 @@ class LocaltifyAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> play() async {
-    _allowIdleState = false;
-    await player.play();
-    _broadcastState(player.playbackEvent);
+    try {
+      debugPrint('[LocaltifyAudio] play');
+      _allowIdleState = false;
+      _stopping = false;
+      unawaited(
+        player.play().catchError((Object e) {
+          debugPrint('[LocaltifyAudio] play error: $e');
+        }),
+      );
+      _broadcastState(player.playbackEvent);
+    } catch (e, st) {
+      debugPrint('[LocaltifyAudio] play failed: $e\n$st');
+    }
   }
 
   @override
   Future<void> pause() async {
-    await player.pause();
-    _broadcastState(player.playbackEvent);
+    try {
+      debugPrint('[LocaltifyAudio] pause');
+      await player.pause();
+      _broadcastState(player.playbackEvent);
+    } catch (e, st) {
+      debugPrint('[LocaltifyAudio] pause failed: $e\n$st');
+    }
+  }
+
+  @override
+  Future<void> click([MediaButton button = MediaButton.media]) async {
+    debugPrint('[LocaltifyAudio] click: $button (playing=${player.playing})');
+    switch (button) {
+      case MediaButton.media:
+        if (player.playing) {
+          await pause();
+        } else {
+          await play();
+        }
+      case MediaButton.next:
+        await skipToNext();
+      case MediaButton.previous:
+        await skipToPrevious();
+    }
   }
 
   @override
   Future<void> seek(Duration position) async {
-    await player.seek(position);
-    _broadcastState(player.playbackEvent);
+    try {
+      await player.seek(position);
+      _broadcastState(player.playbackEvent);
+    } catch (e, st) {
+      debugPrint('[LocaltifyAudio] seek failed: $e\n$st');
+    }
   }
 
   @override
   Future<void> skipToNext() async {
-    if (player.hasNext) {
-      await player.seekToNext();
-    } else if (_queueTracks.isNotEmpty) {
-      await player.seek(Duration.zero, index: 0);
+    try {
+      debugPrint('[LocaltifyAudio] skipToNext');
+      if (player.hasNext) {
+        await player.seekToNext();
+      } else if (_queueTracks.isNotEmpty) {
+        await player.seek(Duration.zero, index: 0);
+      }
+      _broadcastState(player.playbackEvent);
+    } catch (e, st) {
+      debugPrint('[LocaltifyAudio] skipToNext failed: $e\n$st');
     }
   }
 
   @override
   Future<void> skipToPrevious() async {
-    if (player.position > const Duration(seconds: 3)) {
-      await player.seek(Duration.zero);
-    } else if (player.hasPrevious) {
-      await player.seekToPrevious();
-    } else if (_queueTracks.isNotEmpty) {
-      await player.seek(Duration.zero, index: _queueTracks.length - 1);
+    try {
+      debugPrint('[LocaltifyAudio] skipToPrevious');
+      if (player.position > const Duration(seconds: 3)) {
+        await player.seek(Duration.zero);
+      } else if (player.hasPrevious) {
+        await player.seekToPrevious();
+      } else if (_queueTracks.isNotEmpty) {
+        await player.seek(Duration.zero, index: _queueTracks.length - 1);
+      }
+      _broadcastState(player.playbackEvent);
+    } catch (e, st) {
+      debugPrint('[LocaltifyAudio] skipToPrevious failed: $e\n$st');
     }
   }
 
@@ -560,21 +640,41 @@ class LocaltifyAudioHandler extends BaseAudioHandler
   @override
   Future<void> onTaskRemoved() async {
     // Stop playback, cancel notification/Origin Island, and close the service when swiped from Recents.
+    debugPrint('[LocaltifyAudio] onTaskRemoved');
     await stop();
   }
 
   @override
   Future<void> stop() async {
-    _allowIdleState = true;
-    _handlingCompletion = false;
-    _flushListenTime();
-    await _persistPlaybackState();
-    await player.stop();
-    _broadcastState(player.playbackEvent);
-    await super.stop();
+    if (_stopping) return;
+    _stopping = true;
+    try {
+      debugPrint('[LocaltifyAudio] stop');
+      _allowIdleState = true;
+      _handlingCompletion = false;
+      _saveTimer?.cancel();
+      _flushListenTime();
+      final snapshot = _snapshotPlaybackState();
+      // Persist best-effort without blocking stop(), so teardown from Recents
+      // silences playback and dismisses the notification immediately.
+      final saveFuture = _persistPlaybackState(snapshot)
+          .timeout(const Duration(milliseconds: 200))
+          .catchError((Object e) {
+        debugPrint('[LocaltifyAudio] stop persist error: $e');
+      });
+      await player.stop();
+      _broadcastState(player.playbackEvent);
+      await super.stop();
+      await saveFuture;
+    } catch (e, st) {
+      debugPrint('[LocaltifyAudio] stop failed: $e\n$st');
+    } finally {
+      _stopping = false;
+    }
   }
 
   Future<void> disposeHandler() async {
+    _lifecycleChannel.setMethodCallHandler(null);
     _sleepTimer?.cancel();
     _saveTimer?.cancel();
     await _indexSub?.cancel();
@@ -620,6 +720,12 @@ class LocaltifyAudioHandler extends BaseAudioHandler
           MediaControl.skipToNext,
         ],
         systemActions: const {
+          MediaAction.play,
+          MediaAction.pause,
+          MediaAction.playPause,
+          MediaAction.skipToPrevious,
+          MediaAction.skipToNext,
+          MediaAction.stop,
           MediaAction.seek,
           MediaAction.seekForward,
           MediaAction.seekBackward,

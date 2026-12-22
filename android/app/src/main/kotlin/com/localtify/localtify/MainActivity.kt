@@ -13,10 +13,17 @@ class MainActivity : AudioServiceActivity() {
     private val ytDlpChannelName = "com.localtify/yt_dlp"
     private val ytDlpProgressChannelName = "com.localtify/yt_dlp_progress"
     private val shareChannelName = "com.localtify/share"
+    private val lifecycleChannelName = "com.localtify/lifecycle"
     private lateinit var mediaStoreHelper: MediaStoreHelper
     private lateinit var ytDlpHelper: YtDlpHelper
     private var shareChannel: MethodChannel? = null
+    private var lifecycleChannel: MethodChannel? = null
     private var pendingSharedUrl: String? = null
+
+    override fun onStart() {
+        super.onStart()
+        TaskRemovalService.start(this)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -25,6 +32,13 @@ class MainActivity : AudioServiceActivity() {
         captureSharedUrl(intent, emitLive = false)
 
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        lifecycleChannel = MethodChannel(messenger, lifecycleChannelName).also { channel ->
+            TaskRemovalService.onTaskRemovedHandler = {
+                channel.invokeMethod("onTaskRemoved", null)
+            }
+        }
+        TaskRemovalService.start(this)
 
         shareChannel = MethodChannel(messenger, shareChannelName).apply {
             setMethodCallHandler { call, result ->
@@ -304,6 +318,8 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
+        TaskRemovalService.onTaskRemovedHandler = null
+        lifecycleChannel = null
         shareChannel = null
         if (::mediaStoreHelper.isInitialized) {
             mediaStoreHelper.shutdown()
